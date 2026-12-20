@@ -1,0 +1,29 @@
+# Java / Maven build outputs
+target/
+*.class
+*.jar
+
+# Native C++ OpenGL proxy build & generated export thunks
+client_hook/build/
+client_hook/opengl32.def
+client_hook/opengl32_table.h
+client_hook/opengl32_thunks.asm
+*.obj
+*.lib
+*.exp
+*.dll
+*.exe
+
+# Local Hytale server runtime & debug dumps (contains auth.enc, world saves, logs)
+run/
+debug_dump/
+*.log
+
+# Reference & test screenshots
+*.png
+*.jpg
+
+# IDE
+.idea/
+*.iml
+.vscode/

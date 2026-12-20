@@ -1,0 +1,80 @@
+{
+  "RenderMode": "BlendLinear",
+  "EmitOffset": {
+    "X": { "Min": -0.25, "Max": 0.25 },
+    "Y": { "Min": 0.0, "Max": 0.15 },
+    "Z": { "Min": -0.25, "Max": 0.25 }
+  },
+  "ParticleRotationInfluence": "Billboard",
+  "LinearFiltering": true,
+  "LightInfluence": 1,
+  "ParticleRotateWithSpawner": false,
+  "TrailSpawnerPositionMultiplier": 1,
+  "TrailSpawnerRotationMultiplier": 1,
+  "MaxConcurrentParticles": 4,
+  "ParticleLifeSpan": {
+    "Min": 0.42,
+    "Max": 0.62
+  },
+  "SpawnRate": {
+    "Min": 120,
+    "Max": 200
+  },
+  "TotalParticles": {
+    "Min": 2,
+    "Max": 4
+  },
+  "InitialVelocity": {
+    "Speed": { "Min": 1.8, "Max": 3.2 },
+    "Yaw": { "Min": 0, "Max": 360 },
+    "Pitch": { "Min": 55, "Max": 85 }
+  },
+  "Attractors": [
+    {
+      "LinearAcceleration": {
+        "X": 2.6,
+        "Y": -8.5,
+        "Z": 1.4
+      },
+      "DampingMultiplier": {
+        "X": 0.96,
+        "Y": 0.96,
+        "Z": 0.96
+      }
+    }
+  ],
+  "Particle": {
+    "Texture": "Particles/Textures/Rnd/Water_Splash.png",
+    "FrameSize": { "Width": 128, "Height": 128 },
+    "ScaleRatioConstraint": "OneToOne",
+    "SoftParticles": "Enable",
+    "InitialAnimationFrame": {
+      "Rotation": { "Z": { "Min": 0, "Max": 360 } },
+      "Scale": { "X": { "Min": 0.55, "Max": 0.95 } },
+      "Opacity": 0.78,
+      "Color": "#e6faff"
+    },
+    "Animation": {
+      "0": {
+        "FrameIndex": { "Min": 0, "Max": 0 },
+        "Opacity": 0.78,
+        "Scale": { "X": { "Min": 0.8, "Max": 1.0 } }
+      },
+      "28": {
+        "FrameIndex": { "Min": 1, "Max": 1 },
+        "Opacity": 0.72,
+        "Scale": { "X": { "Min": 1.1, "Max": 1.3 } }
+      },
+      "62": {
+        "FrameIndex": { "Min": 2, "Max": 2 },
+        "Opacity": 0.45,
+        "Scale": { "X": { "Min": 1.35, "Max": 1.55 } }
+      },
+      "100": {
+        "FrameIndex": { "Min": 3, "Max": 3 },
+        "Opacity": 0.0,
+        "Scale": { "X": { "Min": 1.5, "Max": 1.75 } }
+      }
+    }
+  }
+}

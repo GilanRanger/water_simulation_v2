@@ -1,0 +1,80 @@
+{
+  "RenderMode": "BlendLinear",
+  "EmitOffset": {
+    "X": { "Min": -0.6, "Max": 0.6 },
+    "Y": { "Min": 0.0, "Max": 0.25 },
+    "Z": { "Min": -0.6, "Max": 0.6 }
+  },
+  "ParticleRotationInfluence": "Billboard",
+  "LinearFiltering": true,
+  "LightInfluence": 1,
+  "ParticleRotateWithSpawner": false,
+  "TrailSpawnerPositionMultiplier": 1,
+  "TrailSpawnerRotationMultiplier": 1,
+  "MaxConcurrentParticles": 6,
+  "ParticleLifeSpan": {
+    "Min": 0.75,
+    "Max": 1.25
+  },
+  "SpawnRate": {
+    "Min": 80,
+    "Max": 140
+  },
+  "TotalParticles": {
+    "Min": 4,
+    "Max": 6
+  },
+  "InitialVelocity": {
+    "Speed": { "Min": 1.6, "Max": 3.0 },
+    "Yaw": { "Min": 0, "Max": 360 },
+    "Pitch": { "Min": 30, "Max": 65 }
+  },
+  "Attractors": [
+    {
+      "LinearAcceleration": {
+        "X": 3.4,
+        "Y": -1.2,
+        "Z": 1.8
+      },
+      "DampingMultiplier": {
+        "X": 0.94,
+        "Y": 0.92,
+        "Z": 0.94
+      }
+    }
+  ],
+  "Particle": {
+    "Texture": "Particles/Textures/Rnd/Smoke_Cloud.png",
+    "FrameSize": { "Width": 128, "Height": 128 },
+    "ScaleRatioConstraint": "OneToOne",
+    "SoftParticles": "Enable",
+    "InitialAnimationFrame": {
+      "Rotation": { "Z": { "Min": 0, "Max": 360 } },
+      "Scale": { "X": { "Min": 0.45, "Max": 0.75 } },
+      "Opacity": 0.0,
+      "Color": "#e4f8fa"
+    },
+    "Animation": {
+      "0": {
+        "Opacity": 0.0,
+        "Scale": { "X": { "Min": 0.5, "Max": 0.8 } },
+        "Color": "#eefcff"
+      },
+      "18": {
+        "Opacity": 0.42,
+        "Scale": { "X": { "Min": 1.0, "Max": 1.35 } },
+        "Color": "#d6f4f7"
+      },
+      "65": {
+        "Opacity": 0.24,
+        "Scale": { "X": { "Min": 1.45, "Max": 1.85 } },
+        "Color": "#b4e2e8"
+      },
+      "100": {
+        "Opacity": 0.0,
+        "Scale": { "X": { "Min": 1.8, "Max": 2.2 } },
+        "Color": "#96ced8"
+      }
+    }
+  }
+}

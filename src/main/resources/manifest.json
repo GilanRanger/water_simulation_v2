@@ -1,0 +1,19 @@
+{
+  "Group": "dev.watersim",
+  "Name": "WaterSimulationV2",
+  "Version": "0.2.0",
+  "Description": "Sea of Thieves-inspired Gerstner wave simulation and multi-point buoyancy (Dual-Mode C+D)",
+  "Authors": [
+    {
+      "Name": "WaterSimV2"
+    }
+  ],
+  "ServerVersion": "*",
+  "Dependencies": {
+    "Hytale:Mounts": "*"
+  },
+  "OptionalDependencies": {},
+  "DisabledByDefault": false,
+  "IncludesAssetPack": true,
+  "Main": "dev.watersim.v2.WaterSimulationV2Plugin"
+}

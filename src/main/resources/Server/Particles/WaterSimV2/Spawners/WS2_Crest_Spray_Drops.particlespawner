@@ -1,0 +1,80 @@
+{
+  "RenderMode": "BlendLinear",
+  "EmitOffset": {
+    "X": { "Min": -0.45, "Max": 0.45 },
+    "Y": { "Min": 0.0, "Max": 0.2 },
+    "Z": { "Min": -0.45, "Max": 0.45 }
+  },
+  "ParticleRotationInfluence": "BillboardVelocity",
+  "LinearFiltering": true,
+  "LightInfluence": 0.85,
+  "ParticleRotateWithSpawner": false,
+  "TrailSpawnerPositionMultiplier": 1,
+  "TrailSpawnerRotationMultiplier": 1,
+  "MaxConcurrentParticles": 12,
+  "ParticleLifeSpan": {
+    "Min": 0.50,
+    "Max": 0.88
+  },
+  "SpawnRate": {
+    "Min": 180,
+    "Max": 280
+  },
+  "TotalParticles": {
+    "Min": 8,
+    "Max": 12
+  },
+  "InitialVelocity": {
+    "Speed": { "Min": 2.8, "Max": 5.0 },
+    "Yaw": { "Min": 0, "Max": 360 },
+    "Pitch": { "Min": 38, "Max": 74 }
+  },
+  "Attractors": [
+    {
+      "LinearAcceleration": {
+        "X": 4.2,
+        "Y": -9.8,
+        "Z": 2.2
+      },
+      "DampingMultiplier": {
+        "X": 0.97,
+        "Y": 0.98,
+        "Z": 0.97
+      }
+    }
+  ],
+  "Particle": {
+    "Texture": "Particles/Textures/Rnd/Drops3.png",
+    "FrameSize": { "Width": 64, "Height": 64 },
+    "ScaleRatioConstraint": "OneToOne",
+    "SoftParticles": "Disable",
+    "InitialAnimationFrame": {
+      "Rotation": { "Z": { "Min": 0, "Max": 360 } },
+      "Scale": { "X": { "Min": 0.07, "Max": 0.14 } },
+      "Opacity": 0.85,
+      "FrameIndex": { "Min": 0, "Max": 3 },
+      "Color": "#e8fbff"
+    },
+    "Animation": {
+      "0": {
+        "Opacity": 0.0,
+        "Scale": { "X": { "Min": 0.4, "Max": 0.6 } },
+        "Color": "#ffffff"
+      },
+      "12": {
+        "Opacity": 0.85,
+        "Scale": { "X": { "Min": 1.0, "Max": 1.15 } },
+        "Color": "#e6fbff"
+      },
+      "75": {
+        "Opacity": 0.65,
+        "Color": "#b8ecf2"
+      },
+      "100": {
+        "Opacity": 0.0,
+        "Scale": { "X": { "Min": 0.6, "Max": 0.8 } },
+        "Color": "#8ad6e2"
+      }
+    }
+  }
+}
