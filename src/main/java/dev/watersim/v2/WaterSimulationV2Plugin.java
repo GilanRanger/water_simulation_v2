@@ -18,6 +18,7 @@ import dev.watersim.v2.commands.WaterCommand;
 import dev.watersim.v2.physics.BoatPilotInputSystem;
 import dev.watersim.v2.physics.BoatWaveBuoyancySystem;
 import dev.watersim.v2.physics.EntityWaveBuoyancySystem;
+import dev.watersim.v2.physics.FloatingRigidBodySystem;
 import dev.watersim.v2.physics.ItemWaveBuoyancySystem;
 import dev.watersim.v2.physics.PlayerWaveSwellSystem;
 import dev.watersim.v2.state.PlayerWaterModeRegistry;
@@ -146,8 +147,16 @@ public final class WaterSimulationV2Plugin extends JavaPlugin {
         );
         entityStoreRegistry.registerSystem(spraySystem);
 
-        // 6. Register /water command suite (including /water sail)
-        getCommandRegistry().registerCommand(new WaterCommand(waveField, modeRegistry, spraySystem, boatBuoyancySystem));
+        // 5b. Multi-voxel 6-DOF floating rigid-body physics objects (e.g. 4x3x3 wooden prism via /water prism)
+        FloatingRigidBodySystem rigidBodySystem = new FloatingRigidBodySystem(
+            waveField,
+            shorelineSdf,
+            TransformComponent.getComponentType()
+        );
+        entityStoreRegistry.registerSystem(rigidBodySystem);
+
+        // 6. Register /water command suite (including /water sail & /water prism)
+        getCommandRegistry().registerCommand(new WaterCommand(waveField, modeRegistry, spraySystem, boatBuoyancySystem, rigidBodySystem));
 
         LOGGER.at(Level.INFO).log(
             "[WaterSimV2] Initialized Mode D Server Sync (SeaState=%s, maxAmp=%.2fm). Use /water status|preset|mode|fx.",

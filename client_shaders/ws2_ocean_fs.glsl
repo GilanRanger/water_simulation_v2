@@ -24,6 +24,13 @@ uniform vec3 uWs2ShoreOriginSize = vec3(0.0, 0.0, 0.0);
 uniform sampler2DArray uWs2FftDisp;
 uniform sampler2DArray uWs2FftGrad;
 uniform sampler2DArray uWs2FftFoam;
+uniform int  uWs2BoatCount = 0;
+uniform vec4 uWs2BoatPosYaw[8];
+uniform vec4 uWs2BoatPitchRoll[8];
+uniform int  uWs2BodyCount = 0;
+uniform vec4 uWs2BodyPosYaw[8];
+uniform vec4 uWs2BodyRotHalfX[8];
+uniform vec4 uWs2BodyHalfYZVel[8];
 #endif
 
 // --- True 2D Simplex Noise with Exact Analytical Derivatives ---
@@ -273,11 +280,184 @@ float ws2ComputeShoreAlpha(float deltaZ, vec2 worldXZ, float t) {
     return clamp(feather * deepAlpha, 0.22, 1.0);
 }
 
-float ws2SampleShoreDistBlocks(vec2 worldXZ) {
-    if (uWs2ShoreOriginSize.z <= 1.0) return 128.0;
+// Samples both 128-block coastal SDF (R) and 16-block Gaussian-blended Biome WaterTint (GBA) in 1 fetch!
+vec4 ws2SampleShoreAndBiome(vec2 worldXZ, vec3 fallbackTint) {
+    if (uWs2ShoreOriginSize.z <= 1.0) return vec4(128.0, fallbackTint);
     vec2 uv = (worldXZ - uWs2ShoreOriginSize.xy) / uWs2ShoreOriginSize.z;
-    if (uv.x < 0.01 || uv.x > 0.99 || uv.y < 0.01 || uv.y > 0.99) return 128.0;
-    return texture(uWs2ShoreSdf, uv).r * 128.0;
+    if (uv.x < 0.01 || uv.x > 0.99 || uv.y < 0.01 || uv.y > 0.99) return vec4(128.0, fallbackTint);
+    vec4 s = texture(uWs2ShoreSdf, uv);
+    float edgeDist = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+    float edgeWeight = smoothstep(0.01, 0.06, edgeDist);
+    // Backward-compatible guard: legacy R8 textures read g=0, b=0, a=1
+    bool hasRgbaBiome = (s.g + s.b > 0.01);
+    vec3 smoothBiomeTint = hasRgbaBiome ? mix(fallbackTint, s.gba, edgeWeight) : fallbackTint;
+    return vec4(s.r * 128.0, smoothBiomeTint);
+}
+
+vec3 ws2RgbToHsv(vec3 c) {
+    vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+    vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    float e = 1.0e-5;
+    return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
+vec3 ws2HsvToRgb(vec3 c) {
+    vec3 p = abs(fract(c.xxx + vec3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+    return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);
+}
+
+// Shifts a Sea-of-Thieves base palette stop into Hytale's live per-biome & per-weather
+// WaterTint (fragTintColor) while preserving our tuned Zone-1 ocean look as the anchor!
+vec3 ws2ApplyBiomePalette(vec3 baseCol, float hueDelta, float satRatio, float valRatio, float hueWeight) {
+    vec3 hsv = ws2RgbToHsv(baseCol);
+    hsv.x = fract(hsv.x + hueDelta * hueWeight);
+    hsv.y = clamp(hsv.y * satRatio, 0.0, 1.0);
+    hsv.z = clamp(hsv.z * valRatio, 0.0, 1.0);
+    return ws2HsvToRgb(hsv);
+}
+
+// Exact tapered hollow hull cutout matching Hytale's Boat.blockymodel (sits inside the wooden panel thickness!)
+bool ws2IsInsideBoatHull(vec3 fragWorldPos) {
+    int cnt = min(uWs2BoatCount, 8);
+    for (int i = 0; i < cnt; i++) {
+        vec4 py = uWs2BoatPosYaw[i];
+        vec3 d = fragWorldPos - py.xyz;
+        if (dot(d, d) > 6.25) continue; // Fast bounding-sphere reject (~2.5m radius)
+
+        float yaw   = py.w;
+        float pitch = uWs2BoatPitchRoll[i].x;
+        float roll  = uWs2BoatPitchRoll[i].y;
+
+        float sy = sin(yaw), cy = cos(yaw);
+        float sp = sin(pitch), cp = cos(pitch);
+        float sr = sin(roll), cr = cos(roll);
+
+        // Exact Y*X*Z Euler orthonormal basis matching Hytale's Rotation3f(pitch, yaw, roll):
+        // +Z_local = bow forward (-sin(yaw), -cos(yaw)), +X_local = starboard, +Y_local = up
+        vec3 fwd   = vec3(-sy * cp, sp, -cy * cp);
+        vec3 right = vec3( cr * cy + sr * sp * sy, sr * cp, -cr * sy + sr * sp * cy);
+        vec3 up    = vec3(-sr * cy + cr * sp * sy, cr * cp,  sr * sy + cr * sp * cy);
+
+        float lx = dot(d, right);
+        float ly = dot(d, up);
+        float lz = dot(d, fwd);
+
+        // Bounds centered inside the wooden wall panels (Side_L/R at +-0.60..0.66m, Back at -0.96..-1.02m, Front at +1.75m)
+        if (ly >= -0.18 && ly <= 0.92 && lz >= -0.98 && lz <= 1.74) {
+            float halfW = (lz <= 0.88) ? 0.635 : mix(0.635, 0.14, (lz - 0.88) / 0.86);
+            if (abs(lx) <= halfW) return true;
+        }
+    }
+    return false;
+}
+
+// Dynamic contact foam collar + windward wave-slap pile-up + radiating bucking/impact ripples around physics objects!
+float ws2ComputeBodyInteractionFoam(vec3 fragWorldPos, float t) {
+    int cnt = min(uWs2BodyCount, 8);
+    float maxFoam = 0.0;
+    vec2 waveDir = vec2(-0.882948, -0.469472);
+
+    for (int i = 0; i < cnt; i++) {
+        vec4 py = uWs2BodyPosYaw[i];
+        vec4 rh = uWs2BodyRotHalfX[i];
+        vec4 hv = uWs2BodyHalfYZVel[i];
+        vec3 halfExt = vec3(rh.z, hv.x, hv.y);
+        float maxRad = length(halfExt) + 2.8;
+
+        vec3 d = fragWorldPos - py.xyz;
+        if (dot(d, d) > maxRad * maxRad) continue;
+
+        float yaw   = py.w;
+        float pitch = rh.x;
+        float roll  = rh.y;
+        float impact = rh.w;
+        float speed  = hv.z;
+
+        float sy = sin(yaw), cy = cos(yaw);
+        float sp = sin(pitch), cp = cos(pitch);
+        float sr = sin(roll), cr = cos(roll);
+
+        vec3 fwd   = vec3(-sy * cp, sp, -cy * cp);
+        vec3 right = vec3( cr * cy + sr * sp * sy, sr * cp, -cr * sy + sr * sp * cy);
+        vec3 up    = vec3(-sr * cy + cr * sp * sy, cr * cp,  sr * sy + cr * sp * cy);
+
+        vec3 localP = vec3(dot(d, right), dot(d, up), dot(d, fwd));
+        vec3 q = abs(localP) - halfExt;
+        float sdBox = length(max(q, vec3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
+
+        if (sdBox < 2.6) {
+            float n1 = ws2SimplexD(fragWorldPos.xz * 1.15 + vec2(-t * 0.65, t * 0.42)).x;
+            float n2 = ws2SimplexD(fragWorldPos.xz * 2.60 - vec2(t * 0.90, -t * 0.55)).x;
+            float warpedD = sdBox + n1 * 0.24 + n2 * 0.10;
+
+            // 1. Tight frothy waterline contact collar softening the block-to-water intersection (studio: 0.85, width 0.55)
+            float contactCollar = (1.0 - smoothstep(-0.05, 0.55 + impact * 0.45, warpedD)) * (0.72 + 0.28 * (n2 * 0.5 + 0.5)) * 0.85;
+
+            // 2. Windward (wave-facing) foam pile-up where waves collide with the prism (studio: 0.80)
+            vec2 outXZ = normalize(d.xz + vec2(1e-4));
+            float windward = clamp(dot(outXZ, -waveDir) * 0.65 + 0.35, 0.0, 1.0);
+            float windPile = (1.0 - smoothstep(0.0, 1.25, warpedD)) * windward * (0.45 + 0.55 * smoothstep(-0.2, 0.6, n1)) * 0.80;
+
+            // 3. Radiating dynamic foam ripple rings driven by bucking/impact energy & motion (studio: 0.70, speed 4.5)
+            float ringStrength = clamp(0.28 + impact * 0.95 + speed * 0.12, 0.28, 1.0);
+            float ringWave = smoothstep(0.35, 0.88, 0.5 + 0.5 * sin(warpedD * 5.2 - t * 4.5));
+            float ringEnv  = (1.0 - smoothstep(0.15, 1.65 + impact * 0.90, max(0.0, warpedD))) * smoothstep(-0.15, 0.12, sdBox);
+            float ripples  = ringWave * ringEnv * ringStrength * 0.70;
+
+            maxFoam = max(maxFoam, clamp(max(max(contactCollar, windPile), ripples), 0.0, 0.95));
+        }
+    }
+    return maxFoam;
+}
+
+// Interior water cutout for hollow floating ship hulls (e.g. 5x3x7 wooden bowl) — boundary sits inside wall planks!
+bool ws2IsInsideHollowBody(vec3 fragWorldPos) {
+    int cnt = min(uWs2BodyCount, 8);
+    for (int i = 0; i < cnt; i++) {
+        vec4 hv = uWs2BodyHalfYZVel[i];
+        if (hv.w < 0.5) continue; // Only hollow ship bodies cut out interior water
+        vec4 py = uWs2BodyPosYaw[i];
+        vec4 rh = uWs2BodyRotHalfX[i];
+        vec3 halfExt = vec3(rh.z, hv.x, hv.y);
+        vec3 d = fragWorldPos - py.xyz;
+        float maxR = length(halfExt) + 0.5;
+        if (dot(d, d) > maxR * maxR) continue;
+
+        float sy = sin(py.w), cy = cos(py.w);
+        float sp = sin(rh.x), cp = cos(rh.x);
+        float sr = sin(rh.y), cr = cos(rh.y);
+
+        vec3 fwd   = vec3(-sy * cp, sp, -cy * cp);
+        vec3 right = vec3( cr * cy + sr * sp * sy, sr * cp, -cr * sy + sr * sp * cy);
+        vec3 up    = vec3(-sr * cy + cr * sp * sy, cr * cp,  sr * sy + cr * sp * cy);
+
+        float lx = dot(d, right);
+        float ly = dot(d, up);
+        float lz = dot(d, fwd);
+
+        // Mode 1 = rectangular hollow bowl; Mode 2 = tapered V-bow Pirate Sloop (Z=-8..+6 -> halfZ=7.0)!
+        if (hv.w > 1.5) {
+            float bowZ = -lz; // In Hytale YXZ rotation, local +Z maps to (sin(yaw), 0, cos(yaw)) = -fwd!
+            if (bowZ >= -6.6 && bowZ <= 6.6 && ly >= -halfExt.y + 0.30 && ly <= halfExt.y + 0.45) {
+                float allowedW = halfExt.x - 0.35;
+                if (bowZ > 3.6) {
+                    allowedW = mix(halfExt.x - 0.35, 0.30, clamp((bowZ - 3.6) / 3.0, 0.0, 1.0));
+                } else if (bowZ < -5.2) {
+                    allowedW = halfExt.x - 1.15;
+                }
+                if (abs(lx) <= allowedW) return true;
+            }
+        } else {
+            // Sits inside the 1-block-thick wooden walls & floor (halfExt - 0.35 -> zero water inside, zero gap outside!)
+            if (abs(lx) <= halfExt.x - 0.35 && abs(lz) <= halfExt.z - 0.35 &&
+                ly >= -halfExt.y + 0.35 && ly <= halfExt.y + 0.25) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 vec3 ws2ApplySeaOfThievesWater(
@@ -292,13 +472,26 @@ vec3 ws2ApplySeaOfThievesWater(
     vec2 screenUV,
     float fragPosVSZ
 ) {
+    if ((uWs2BoatCount > 0 && ws2IsInsideBoatHull(posWS + CameraPosition)) ||
+        (uWs2BodyCount > 0 && ws2IsInsideHollowBody(posWS + CameraPosition))) {
+        discard;
+    }
+
     float dist = length(posWS);
     vec3 viewDir = normalize(-posWS);
     vec3 sunDir = normalize(SunPositionWS);
 
+    // Weather-driven lighting & sky mood from Hytale's live uboSceneDataBlock
     float sunElev = clamp(sunDir.y * 2.8 + 0.35, 0.18, 1.0);
+    vec3 sunColLive = clamp(SunLightColor.rgb, vec3(0.06), vec3(1.50));
+    vec3 ambColLive = clamp(mix(AmbientBackColor, AmbientFrontColor, 0.5), vec3(0.06), vec3(1.20));
+    vec3 weatherLightCol = clamp(sunColLive * max(SunLightColor.a, 0.35) * 0.72 + ambColLive * max(AmbientIntensity, 0.25) * 0.45, vec3(0.12), vec3(1.35));
+    float weatherLuma = dot(weatherLightCol, vec3(0.299, 0.587, 0.114));
+    vec3 weatherTint = clamp(weatherLightCol / max(weatherLuma, 0.12), vec3(0.55), vec3(1.45));
+    float overcast = clamp(CloudsShadowIntensity * 0.85, 0.0, 0.80);
+
     float caveMask = smoothstep(0.02, 0.35, skyLight);
-    float lightMask = mix(0.22, sunElev, caveMask);
+    float lightMask = mix(0.20, clamp(sunElev * (0.48 + 0.62 * weatherLuma), 0.16, 1.15), caveMask);
 
     // 1. Exact Per-Pixel 3-Cascade JONSWAP FFT + Anti-Ellipse Ripple Normals
     Ws2SurfaceData sd = ws2EvaluateSurface(vWs2WorldXZ, Time, vWs2WaveMask, dist, viewDir);
@@ -308,18 +501,31 @@ vec3 ws2ApplySeaOfThievesWater(
     float chopWeight = 0.16 * macroShoalFS + 0.06;
     float combinedCrest = clamp(vWs2WaveHeight * 0.78 + sd.chopCrest * chopWeight, -1.0, 1.0);
 
-    // 2. Studio-Tuned Storm 4-Stop Palette + Coastal Trough Lift + Boat Silhouette Anti-Aliasing
+    // 2. Biome + Weather-Adaptive 4-Stop Sea-of-Thieves Palette (anchored to Zone 1 #1983d9)
     float depth = max(0.0, waterDepthDeltaZ);
     float depthGrad = fwidth(depth);
     float silhouetteSafe = 1.0 - smoothstep(0.15, 0.65, depthGrad);
     vec3 beerTransmission = exp(-vec3(0.48, 0.16, 0.08) * depth);
-    float sdfDistBlocks = ws2SampleShoreDistBlocks(vWs2WorldXZ);
+    vec4 shoreAndBiome = ws2SampleShoreAndBiome(vWs2WorldXZ, fragTintColor);
+    float sdfDistBlocks = shoreAndBiome.x;
     float coastalShallow = 1.0 - smoothstep(3.0, 14.0, sdfDistBlocks);
 
-    vec3 deepTroughCol = vec3(0.0118, 0.0706, 0.1216); // #03121f
-    vec3 midSlopeCol   = vec3(0.0314, 0.2000, 0.2784); // #083347
-    vec3 upperWaveCol  = vec3(0.0510, 0.3569, 0.3804); // #0d5b61
-    vec3 shallowAqua   = vec3(0.1020, 0.5451, 0.5294); // #1a8b87
+    vec3 biomeHsv = ws2RgbToHsv(clamp(shoreAndBiome.yzw, vec3(0.01), vec3(1.0)));
+    vec3 refHsv   = ws2RgbToHsv(vec3(0.0980, 0.5137, 0.8510)); // Hytale Zone 1 default #1983d9
+    float rawHueDiff = biomeHsv.x - refHsv.x;
+    float hueDelta   = rawHueDiff - round(rawHueDiff); // shortest circular arc in [-0.5, +0.5]
+    float hueWeight  = smoothstep(0.05, 0.20, biomeHsv.y);
+    float satRatio   = mix(0.35, clamp(biomeHsv.y / max(refHsv.y, 0.15), 0.35, 1.28), hueWeight);
+    float valRatio   = clamp(biomeHsv.z / max(refHsv.z, 0.20), 0.32, 1.25);
+
+    vec3 deepTroughCol = ws2ApplyBiomePalette(vec3(0.0118, 0.0706, 0.1216), hueDelta, satRatio, mix(1.0, valRatio, 0.85), hueWeight);
+    vec3 midSlopeCol   = ws2ApplyBiomePalette(vec3(0.0314, 0.2000, 0.2784), hueDelta, satRatio, valRatio, hueWeight);
+    vec3 upperWaveCol  = ws2ApplyBiomePalette(vec3(0.0510, 0.3569, 0.3804), hueDelta, satRatio, valRatio, hueWeight);
+    vec3 shallowAqua   = ws2ApplyBiomePalette(vec3(0.1020, 0.5451, 0.5294), hueDelta, satRatio, mix(1.0, valRatio, 0.90), hueWeight);
+
+    // Subtle weather sky mood infusion on water body (keeps storm/sunset/blood-moon water cohesive with sky)
+    vec3 skyMood = clamp(mix(FogTopColor.rgb, FogFrontColor.rgb, 0.45), vec3(0.05), vec3(1.0));
+    vec3 moodTint = mix(vec3(1.0), weatherTint, 0.38);
 
     float coastalProx = 1.0 - smoothstep(2.0, 83.2, sdfDistBlocks);
     vec3 effDeepTrough = mix(deepTroughCol, mix(midSlopeCol, shallowAqua, 0.45), coastalProx * 0.72);
@@ -331,7 +537,7 @@ vec3 ws2ApplySeaOfThievesWater(
 
     float deepT = 1.0 - exp(-depth * 0.34);
     float shallowBlend = (1.0 - deepT) * coastalShallow;
-    vec3 waterBody = mix(swellGrad, shallowAqua, shallowBlend);
+    vec3 waterBody = mix(swellGrad, shallowAqua, shallowBlend) * moodTint;
 
     float NdotL = clamp(dot(diffN, sunDir), 0.0, 1.0);
     float wrapLight = clamp(dot(diffN, sunDir) * 0.5 + 0.5, 0.0, 1.0);
@@ -341,20 +547,20 @@ vec3 ws2ApplySeaOfThievesWater(
     float refractWeight = clamp(beerTransmission.g * 0.55, 0.0, 0.55) * (1.0 - smoothstep(0.5, 3.2, depth)) * coastalShallow;
     vec3 col = mix(waterBody * lightMask, refractedSeafloor, refractWeight);
 
-    // 3. Backlit Jade-Emerald Subsurface Scattering (studio: sssIntensity=0.88, sssBackPower=2.6)
+    // 3. Backlit Biome-Adaptive Subsurface Scattering (studio: sssIntensity=0.88, sssBackPower=2.6)
     vec3 backLightDir = normalize(sunDir + diffN * 0.45);
     float viewThrough = pow(clamp(dot(viewDir, -backLightDir), 0.0, 1.0), 2.6);
     float sunBackWrap = pow(clamp(dot(sunDir, -diffN) * 0.5 + 0.5, 0.0, 1.0), 2.0);
     float slopeThinness = smoothstep(0.98, 0.35, diffN.y);
     float sssMask = smoothstep(-0.15, 0.85, combinedCrest) * (0.35 + 0.65 * slopeThinness) * vWs2WaveMask;
-    float sssIntensity = (0.32 + 0.92 * viewThrough + 0.36 * sunBackWrap) * sssMask * 0.88 * lightMask;
+    float sssIntensity = (0.32 + 0.92 * viewThrough + 0.36 * sunBackWrap) * sssMask * 0.88 * lightMask * (1.0 - overcast * 0.35);
 
-    vec3 sssEmerald = vec3(0.0314, 0.5882, 0.4549); // #089674
-    vec3 sssMint    = vec3(0.2510, 0.9412, 0.7608); // #40f0c2
-    vec3 sssColor = mix(sssEmerald, sssMint, smoothstep(0.15, 0.95, combinedCrest));
+    vec3 sssEmerald = ws2ApplyBiomePalette(vec3(0.0314, 0.5882, 0.4549), hueDelta, satRatio, valRatio, hueWeight);
+    vec3 sssMint    = ws2ApplyBiomePalette(vec3(0.2510, 0.9412, 0.7608), hueDelta, satRatio, mix(1.0, valRatio, 0.85), hueWeight);
+    vec3 sssColor = mix(sssEmerald, sssMint, smoothstep(0.15, 0.95, combinedCrest)) * mix(vec3(1.0), weatherTint, 0.45);
     col += sssColor * sssIntensity * 0.85;
 
-    // Particle-stretched foam coordinates + Parallax Submerged Turquoise Wash (studio: subBubbleDepth=0.35, milkyTrail=0.85)
+    // Particle-stretched foam coordinates + Parallax Submerged Wash (biome & weather adapted!)
     float foamDistAA = 1.0 - smoothstep(35.0, 120.0, dist);
     vec2 foamXZ = vWs2WorldXZ - sd.dispXZ * 0.48;
     vec3 foamData = ws2SeaOfThievesFoam(foamXZ, Time, foamDistAA);
@@ -365,40 +571,45 @@ vec3 ws2ApplySeaOfThievesWater(
     vec2 parallaxOff = (viewDir.xz / max(viewDir.y + 0.40, 0.40)) * 0.35;
     vec3 subData = ws2SeaOfThievesFoam(foamXZ - parallaxOff, Time * 0.85, foamDistAA);
     float subVeilMask = clamp(smoothstep(0.06, 0.65, sd.persistFoam) * (0.40 + 0.60 * subData.z), 0.0, 1.0) * vWs2WaveMask;
-    vec3 subBubbleCol = mix(sssEmerald, vec3(0.26, 0.90, 0.84), 0.68) * lightMask;
+    vec3 subBubbleCol = mix(sssEmerald, mix(shallowAqua * 1.4, vec3(0.75, 0.92, 0.92), 0.35), 0.65) * moodTint * lightMask;
     col = mix(col, subBubbleCol, subVeilMask * 0.58 * 0.85);
 
-    // 4. Stormy Sky, Cloud & Solar Disc Reflections (suppressed where matte painted foam sits!)
+    // 4. Live Weather Sky, Cloud & Solar Disc Reflections (suppressed where matte painted foam sits!)
     float NdotV = max(dot(specN, viewDir), 0.12);
     float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 4.8);
     float waveTopSheen = smoothstep(0.0, 0.90, combinedCrest) * pow(1.0 - NdotV, 3.2) * 0.10;
 
     vec3 reflDir = reflect(-viewDir, specN);
     float RdotS = max(dot(reflDir, sunDir), 0.0);
+    float sunHorizonMix = clamp(dot(normalize(vec3(reflDir.x, 0.0, reflDir.z) + vec3(1e-4)), normalize(vec3(sunDir.x, 0.0, sunDir.z) + vec3(1e-4))) * 0.5 + 0.5, 0.0, 1.0);
 
     float horizonT = pow(clamp(1.0 - max(reflDir.y, 0.0) * 1.9, 0.0, 1.0), 1.6);
-    vec3 cleanSkyTop = mix(clamp(FogTopColor.rgb, vec3(0.10), vec3(0.85)), vec3(0.2196, 0.3373, 0.4196), 0.65);
-    vec3 cleanSkyHor = mix(clamp(FogFrontColor.rgb, vec3(0.20), vec3(0.95)), vec3(0.4314, 0.5373, 0.6000), 0.45);
+    vec3 liveSkyTop = clamp(FogTopColor.rgb, vec3(0.04), vec3(1.10));
+    vec3 liveSkyHor = clamp(mix(FogBackColor.rgb, FogFrontColor.rgb, sunHorizonMix), vec3(0.06), vec3(1.15));
+    vec3 cleanSkyTop = mix(vec3(0.2196, 0.3373, 0.4196) * max(weatherLuma, 0.25), liveSkyTop, 0.85);
+    vec3 cleanSkyHor = mix(vec3(0.4314, 0.5373, 0.6000) * max(weatherLuma, 0.25), liveSkyHor, 0.85);
     vec3 skyRefl = mix(cleanSkyTop, cleanSkyHor, horizonT);
 
-    vec3 warmSunCol = mix(vec3(1.0000, 0.9451, 0.8000), clamp(SunLightColor.rgb * 1.25, vec3(0.7, 0.65, 0.5), vec3(1.4)), 0.40);
-    float sunHalo = pow(RdotS, 14.0) * 0.50;
-    float sunDisc = pow(RdotS, 140.0) * 2.00;
+    vec3 liveSunDisc = clamp(mix(SunLightColor.rgb, SunColor.rgb, 0.55) * 1.25, vec3(0.15), vec3(1.45));
+    vec3 warmSunCol = mix(vec3(1.0000, 0.9451, 0.8000) * weatherTint, liveSunDisc, 0.72);
+    float clearSkySun = 1.0 - overcast * 0.65;
+    float sunHalo = pow(RdotS, 14.0) * 0.50 * clearSkySun;
+    float sunDisc = pow(RdotS, 140.0) * 2.00 * clearSkySun;
     skyRefl += warmSunCol * (sunHalo + sunDisc) * lightMask;
 
     float clouds = ws2ReflectedClouds(reflDir, Time);
-    vec3 cloudCol = mix(vec3(0.92, 0.97, 0.99), warmSunCol, 0.30);
+    vec3 cloudCol = mix(mix(liveSkyHor, vec3(0.92, 0.96, 0.98) * max(weatherLuma, 0.25), 0.50), warmSunCol, 0.28);
     skyRefl = mix(skyRefl, cloudCol, clouds * 0.32 * lightMask);
 
-    // 5. Golden Sun-Path Ribbon + Dancing Sparkles (studio: sunPath=0.85, sparkle=0.95)
+    // 5. Weather-Aware Sun-Path Ribbon + Dancing Sparkles (softens naturally in overcast/storms)
     vec3 halfVec = normalize(sunDir + viewDir);
     float NdotH = clamp(dot(specN, halfVec), 0.0, 1.0);
     float sparkleNoise = ws2SimplexD(vWs2WorldXZ * 6.5 + vec2(Time * 1.4, -Time * 1.1)).x * 0.5 + 0.5;
     float sparkleGate = smoothstep(0.38, 0.80, sparkleNoise);
 
-    float sunPathRibbon = (pow(RdotS, 24.0) * 0.65 + ws2GGX(NdotH, 0.24) * 0.085) * 0.85;
+    float sunPathRibbon = (pow(RdotS, 24.0) * 0.65 + ws2GGX(NdotH, 0.24) * 0.085) * 0.85 * clearSkySun;
     float dancingGlints = (pow(RdotS, 220.0) * 2.40 * (0.45 + 1.15 * sparkleGate)
-                        + ws2GGX(NdotH, 0.04) * 0.030 * (0.40 + 1.35 * sparkleGate)) * 0.95;
+                        + ws2GGX(NdotH, 0.04) * 0.030 * (0.40 + 1.35 * sparkleGate)) * 0.95 * clearSkySun;
     vec3 specContrib = warmSunCol * clamp(sunPathRibbon + dancingGlints, 0.0, 2.40) * (0.35 + 0.65 * fresnel) * lightMask;
 
     // 6. Unified Sea of Thieves Multi-Frequency Persistent Foam + Whitecaps
@@ -456,29 +667,30 @@ vec3 ws2ApplySeaOfThievesWater(
     float edgeAntiAlias = smoothstep(0.01, 0.09, depth) * silhouetteSafe;
     float contactFoam = smoothstep(0.24, 0.72, shoreProx) * shoreProx * 0.88 * coastalShallow * edgeAntiAlias;
 
-    float combinedShoreFoam = clamp(max(max(sdfBeachFoam, cliffSlapFoam), contactFoam), 0.0, 0.92);
-    float totalFoam = clamp(max(crestFoam, combinedShoreFoam), 0.0, 0.95);
+    float bodyFoam = (uWs2BodyCount > 0) ? ws2ComputeBodyInteractionFoam(posWS + CameraPosition, Time) : 0.0;
+    float combinedShoreFoam = clamp(max(max(sdfBeachFoam, cliffSlapFoam), max(contactFoam, bodyFoam)), 0.0, 0.95);
+    float totalFoam = clamp(max(crestFoam, combinedShoreFoam), 0.0, 0.96);
 
     // Matte painted foam suppresses mirror water reflections & sparkles cleanly
     float wetMask = 1.0 - totalFoam * 0.85;
     col = mix(col, skyRefl, clamp((fresnel * 0.56 + waveTopSheen) * wetMask, 0.0, 0.72) * lightMask);
     col += specContrib * wetMask;
 
-    // Painterly 3-stop Sea of Thieves foam color ramp + crisp creamy whitecaps
+    // Painterly 3-stop Sea of Thieves foam color ramp + crisp creamy whitecaps (biome & weather adapted!)
     float sunFace = clamp(dot(diffN, sunDir) * 0.55 + 0.45, 0.0, 1.0);
     float coreThick = clamp(smoothstep(0.18, 0.88, totalFoam) * (0.65 + 0.35 * crestCap) * 1.35, 0.0, 1.0);
-    vec3 rimAquaCol  = mix(shallowAqua * 1.25, vec3(0.52, 0.92, 0.88), 0.55);
-    vec3 coolFoamCol = mix(vec3(0.70, 0.86, 0.90), rimAquaCol, 0.35);
-    vec3 warmFoamCol = mix(vec3(0.96, 0.985, 0.995), warmSunCol, 0.14);
+    vec3 rimAquaCol  = mix(shallowAqua * 1.25, mix(shallowAqua, vec3(0.75, 0.92, 0.90), 0.55), 0.50);
+    vec3 coolFoamCol = mix(mix(vec3(0.70, 0.86, 0.90), liveSkyHor, 0.35), rimAquaCol, 0.35);
+    vec3 warmFoamCol = mix(vec3(0.96, 0.985, 0.995) * mix(vec3(1.0), weatherTint, 0.45), warmSunCol, 0.24);
     vec3 foamLit = mix(coolFoamCol, warmFoamCol, sunFace);
     foamLit = mix(rimAquaCol, foamLit, smoothstep(0.05, 0.65, coreThick));
-    vec3 whitecapCol = mix(vec3(0.95, 0.98, 1.0), warmSunCol, 0.12) * (0.88 + 0.16 * sunFace);
+    vec3 whitecapCol = mix(vec3(0.95, 0.98, 1.0) * mix(vec3(1.0), weatherTint, 0.35), warmSunCol, 0.22) * (0.88 + 0.16 * sunFace);
     foamLit = mix(foamLit, whitecapCol, clamp(crestCap * 1.15, 0.0, 1.0)) * lightMask;
     col = mix(col, foamLit, totalFoam);
 
     // 7. Horizon Aerial Perspective + Gentle Tone Curve
     float horizonHaze = smoothstep(85.0, 210.0, dist);
-    vec3 horizonFog = clamp(FogFrontColor.rgb, vec3(0.15), vec3(1.10));
+    vec3 horizonFog = clamp(mix(FogBackColor.rgb, FogFrontColor.rgb, sunHorizonMix), vec3(0.05), vec3(1.10));
     col = mix(col, horizonFog, horizonHaze * 0.55);
 
     vec3 tone = col / (1.0 + col * 0.14);

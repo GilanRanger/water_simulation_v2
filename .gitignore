@@ -19,9 +19,10 @@ run/
 debug_dump/
 *.log
 
-# Reference & test screenshots
+# Reference & test screenshots / 3D model archives
 *.png
 *.jpg
+*.zip
 
 # IDE
 .idea/

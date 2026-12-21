@@ -81,6 +81,7 @@ typedef void (APIENTRY *PFN_glGetIntegerv)(GLenum, GLint*);
 typedef void (APIENTRY *PFN_glActiveTexture)(GLenum);
 typedef void (APIENTRY *PFN_glUniform1i)(GLint, GLint);
 typedef void (APIENTRY *PFN_glUniform3f)(GLint, float, float, float);
+typedef void (APIENTRY *PFN_glUniform4fv)(GLint, GLsizei, const float*);
 typedef void (APIENTRY *PFN_glDrawElements)(GLenum, GLsizei, GLenum, const void*);
 typedef void (APIENTRY *PFN_glDrawArrays)(GLenum, GLint, GLsizei);
 typedef void (APIENTRY *PFN_glDrawRangeElements)(GLenum, GLuint, GLuint, GLsizei, GLenum, const void*);
@@ -173,6 +174,7 @@ static bool g_fbo0Seen = false;
 static DWORD g_lastFrameLatchTick = 0;
 static PFN_glUniform1i g_realGlUniform1i = nullptr;
 static PFN_glUniform3f g_realGlUniform3f = nullptr;
+static PFN_glUniform4fv g_realGlUniform4fv = nullptr;
 static PFN_glActiveTexture g_realGlActiveTexture = nullptr;
 static PFN_glGenTextures g_realGlGenTextures = nullptr;
 static PFN_glBindTexture g_realGlBindTexture = nullptr;
@@ -299,6 +301,21 @@ static float computeSmoothWs2Time() {
 
 // 2D Shoreline SDF R8 texture state (polled from %APPDATA%\Hytale\ws2_shore_sdf.bin)
 static std::string g_shoreSdfPath;
+static std::string g_boatsPath;
+static constexpr int WS2_MAX_BOATS = 8;
+static int g_boatCount = 0;
+static float g_boatPosYaw[WS2_MAX_BOATS * 4] = {};
+static float g_boatPitchRoll[WS2_MAX_BOATS * 4] = {};
+static DWORD g_lastBoatsPollTick = 0;
+
+static std::string g_bodiesPath;
+static constexpr int WS2_MAX_BODIES = 8;
+static int g_bodyCount = 0;
+static float g_bodyPosYaw[WS2_MAX_BODIES * 4] = {};       // xyz = pos, w = yaw
+static float g_bodyRotHalfX[WS2_MAX_BODIES * 4] = {};     // x = pitch, y = roll, z = halfX, w = impactEnergy
+static float g_bodyHalfYZVel[WS2_MAX_BODIES * 4] = {};    // x = halfY, y = halfZ, z = horizSpeed, w = vy
+static float g_bodyVelXYZ[WS2_MAX_BODIES * 3] = {};
+static DWORD g_lastBodiesPollTick = 0;
 static GLuint g_shoreTexId = 0;
 static float g_shoreOriginX = 0.0f;
 static float g_shoreOriginZ = 0.0f;
@@ -330,6 +347,13 @@ struct Ws2UniformLocs {
     GLint fftDispLoc = -1;
     GLint fftGradLoc = -1;
     GLint fftFoamLoc = -1;
+    GLint boatCountLoc = -1;
+    GLint boatPosYawLoc = -1;
+    GLint boatPitchRollLoc = -1;
+    GLint bodyCountLoc = -1;
+    GLint bodyPosYawLoc = -1;
+    GLint bodyRotHalfXLoc = -1;
+    GLint bodyHalfYZVelLoc = -1;
     GLint oitParamsLoc = -1;
     bool hasAny() const {
         return ampLoc >= 0 || steepLoc >= 0 || speedLoc >= 0 || timeLoc >= 0 || seaLevelLoc >= 0 ||
@@ -392,6 +416,7 @@ static void ensureGLFuncs() {
     if (!g_realGlUniform1f)       g_realGlUniform1f       = reinterpret_cast<PFN_glUniform1f>(g_realWglGetProcAddress("glUniform1f"));
     if (!g_realGlUniform1i)       g_realGlUniform1i       = reinterpret_cast<PFN_glUniform1i>(g_realWglGetProcAddress("glUniform1i"));
     if (!g_realGlUniform3f)       g_realGlUniform3f       = reinterpret_cast<PFN_glUniform3f>(g_realWglGetProcAddress("glUniform3f"));
+    if (!g_realGlUniform4fv)      g_realGlUniform4fv      = reinterpret_cast<PFN_glUniform4fv>(g_realWglGetProcAddress("glUniform4fv"));
     if (!g_realGlActiveTexture)   g_realGlActiveTexture   = reinterpret_cast<PFN_glActiveTexture>(g_realWglGetProcAddress("glActiveTexture"));
     if (!g_realGlTexImage3D)      g_realGlTexImage3D      = reinterpret_cast<PFN_glTexImage3D>(g_realWglGetProcAddress("glTexImage3D"));
     if (!g_realGlTexSubImage3D)   g_realGlTexSubImage3D   = reinterpret_cast<PFN_glTexSubImage3D>(g_realWglGetProcAddress("glTexSubImage3D"));
@@ -1099,14 +1124,20 @@ void main() {
     alpha *= (1.0 - smoothstep(140.0, 260.0, vDist));
     if (alpha < 0.01) discard;
 
-    // Match ocean whitecap brightness cleanly while staying strictly below Hytale's Bloom threshold (<= 0.90)
-    float sunElev = clamp(SunLightDirection.y * 2.4 + 0.52, 0.45, 1.0);
-    vec3 warmSun = mix(vec3(1.0, 0.96, 0.86), clamp(SunLightColor.rgb, vec3(0.65), vec3(1.0)), 0.35);
-    vec3 whitecapMatch = mix(vec3(0.90, 0.94, 0.96), warmSun, 0.12) * sunElev * 0.92;
-    vec3 mistAqua      = mix(vec3(0.62, 0.82, 0.86), vec3(0.84, 0.92, 0.95), 0.55) * sunElev * 0.88;
+    // Weather-adapted whitecap spray brightness strictly below Hytale's Bloom threshold (<= 0.90)
+    float sunElev = clamp(SunLightDirection.y * 2.4 + 0.52, 0.35, 1.0);
+    vec3 sunLive = clamp(SunLightColor.rgb, vec3(0.10), vec3(1.25));
+    vec3 ambLive = clamp(mix(AmbientColorBack.rgb, AmbientFrontColorAndIntensity.rgb, 0.5), vec3(0.10), vec3(1.10));
+    vec3 wLight  = clamp(sunLive * max(SunLightColor.a, 0.35) * 0.68 + ambLive * max(AmbientFrontColorAndIntensity.w, 0.25) * 0.45, vec3(0.18), vec3(1.15));
+    float wLuma  = dot(wLight, vec3(0.299, 0.587, 0.114));
+    vec3 wTint   = clamp(wLight / max(wLuma, 0.14), vec3(0.58), vec3(1.38));
+    float sprayBright = clamp(sunElev * (0.50 + 0.55 * wLuma), 0.24, 1.0);
+
+    vec3 whitecapMatch = mix(vec3(0.90, 0.94, 0.96), vec3(0.94, 0.95, 0.96) * wTint, 0.62) * sprayBright * 0.92;
+    vec3 mistAqua      = mix(mix(vec3(0.62, 0.82, 0.86), clamp(FogFrontColor.rgb, vec3(0.15), vec3(0.90)), 0.42), vec3(0.86, 0.92, 0.95) * wTint, 0.45) * sprayBright * 0.88;
     float contactZone  = (1.0 - smoothstep(0.22, 0.68, vUV.y)) * (1.0 - smoothstep(0.15, 0.65, vAge));
     vec3 col = mix(mistAqua, whitecapMatch, clamp(contactZone * 0.85 + smoothstep(0.30, 0.80, tendrils) * 0.50, 0.0, 1.0));
-    col = mix(col, clamp(FogFrontColor.rgb, vec3(0.25), vec3(0.88)), smoothstep(120.0, 250.0, vDist) * 0.50);
+    col = mix(col, clamp(FogFrontColor.rgb, vec3(0.08), vec3(0.88)), smoothstep(120.0, 250.0, vDist) * 0.50);
     col = min(col, vec3(0.90));
 
     outColor = vec4(col, alpha);
@@ -1185,12 +1216,19 @@ void main() {
     alpha *= (1.0 - smoothstep(130.0, 240.0, vDist));
     if (alpha < 0.01) discard;
 
-    // Crisp whitecap droplet brightness strictly below Hytale's Bloom threshold (<= 0.92)
-    float sunElev = clamp(SunLightDirection.y * 2.4 + 0.52, 0.45, 1.0);
-    vec3 tailCol = vec3(0.76, 0.88, 0.92) * sunElev * 0.90;
-    vec3 headCol = vec3(0.92, 0.95, 0.97) * sunElev * 0.94;
+    // Weather-adapted crisp droplet brightness strictly below Hytale's Bloom threshold (<= 0.92)
+    float sunElev = clamp(SunLightDirection.y * 2.4 + 0.52, 0.35, 1.0);
+    vec3 sunLive = clamp(SunLightColor.rgb, vec3(0.10), vec3(1.25));
+    vec3 ambLive = clamp(mix(AmbientColorBack.rgb, AmbientFrontColorAndIntensity.rgb, 0.5), vec3(0.10), vec3(1.10));
+    vec3 wLight  = clamp(sunLive * max(SunLightColor.a, 0.35) * 0.68 + ambLive * max(AmbientFrontColorAndIntensity.w, 0.25) * 0.45, vec3(0.18), vec3(1.15));
+    float wLuma  = dot(wLight, vec3(0.299, 0.587, 0.114));
+    vec3 wTint   = clamp(wLight / max(wLuma, 0.14), vec3(0.58), vec3(1.38));
+    float sprayBright = clamp(sunElev * (0.50 + 0.55 * wLuma), 0.24, 1.0);
+
+    vec3 tailCol = mix(vec3(0.76, 0.88, 0.92), clamp(FogFrontColor.rgb, vec3(0.15), vec3(0.90)), 0.30) * mix(vec3(1.0), wTint, 0.50) * sprayBright * 0.90;
+    vec3 headCol = vec3(0.92, 0.95, 0.97) * mix(vec3(1.0), wTint, 0.55) * sprayBright * 0.94;
     vec3 col = mix(tailCol, headCol, smoothstep(0.25, 0.88, y));
-    col = mix(col, clamp(FogFrontColor.rgb, vec3(0.25), vec3(0.88)), smoothstep(120.0, 240.0, vDist) * 0.45);
+    col = mix(col, clamp(FogFrontColor.rgb, vec3(0.08), vec3(0.88)), smoothstep(120.0, 240.0, vDist) * 0.45);
     col = min(col, vec3(0.92));
 
     outColor = vec4(col, alpha);
@@ -1426,6 +1464,104 @@ void main() {
             }
         }
 
+        // Draft Physics-Object Water Interaction Splashes (windward wave-slap spray + bucking/impact splashes!)
+        if (dt > 0.0f && g_bodyCount > 0) {
+            for (int bi = 0; bi < g_bodyCount; bi++) {
+                float bx = g_bodyPosYaw[bi * 4 + 0];
+                float by = g_bodyPosYaw[bi * 4 + 1];
+                float bz = g_bodyPosYaw[bi * 4 + 2];
+                float hx = g_bodyRotHalfX[bi * 4 + 2];
+                float impact = g_bodyRotHalfX[bi * 4 + 3];
+                float hy = g_bodyHalfYZVel[bi * 4 + 0];
+                float hz = g_bodyHalfYZVel[bi * 4 + 1];
+                float rad = (hx > hz) ? hx : hz;
+
+                // Sample local wave height at the body's windward (wave-facing) side
+                float windX = bx - wDirX * rad;
+                float windZ = bz - wDirZ * rad;
+                float s0[8], s1[8], s2[8];
+                sampleCascadeCPU(0, windX, windZ, s0);
+                sampleCascadeCPU(1, windX, windZ, s1);
+                sampleCascadeCPU(2, windX, windZ, s2);
+                float shoreNorm = sampleShoreNormCPU(bx, bz);
+                float macroShoal = std::pow(smoothstepf(0.015625f, 1.0f, shoreNorm), 1.35f);
+                float midShoal   = std::pow(smoothstepf(0.011f, 0.65f, shoreNorm), 1.15f);
+                float chopShoal  = smoothstepf(0.00625f, 0.34375f, shoreNorm);
+                float shorePin   = smoothstepf(0.0075f, 0.03f, shoreNorm);
+                float w0 = macroShoal, w1 = midShoal, w2 = chopShoal * 1.20f;
+                float totalY = (s0[1] * w0 + s1[1] * w1 + s2[1] * w2) * ampScale;
+                float baseLift = (6.20f * w0 + 1.85f * w1 + 0.60f * w2) * ampScale;
+                float liftedY = totalY + baseLift;
+                float sfK = 0.35f * macroShoal;
+                float dispY = ((sfK > 0.001f) ? (0.5f * (liftedY + std::sqrt(liftedY * liftedY + sfK * sfK))) : (liftedY > 0.0f ? liftedY : 0.0f)) * shorePin;
+                float waveY = g_seaLevelY + dispY;
+
+                bool inWater = (waveY > by - hy * 1.05f && waveY < by + hy * 1.6f);
+                if (!inWater) continue;
+
+                // 1. Directional wave-slap spray on the windward face (Water Studio tuned!)
+                float waveSlope = std::hypot((s0[4] * w0 + s1[4] * w1) * ampScale, (s0[5] * w0 + s1[5] * w1) * ampScale);
+                float slapRate = (0.35f + waveSlope * 2.2f + impact * 1.2f) * (0.25f + 0.75f * shoreNorm) * 0.40f;
+                if (rand01() < dt * 26.0f * slapRate) {
+                    float rx = -wDirZ, rz = wDirX;
+                    float along = (rand01() - 0.5f) * rad * 2.0f;
+                    float px = windX + rx * along;
+                    float pz = windZ + rz * along;
+                    float py = waveY + 0.08f;
+                    float spraySpd = 1.2f * (0.65f + 0.70f * rand01() + waveSlope * 0.65f);
+                    float sideFan = (along / ((rad > 0.5f) ? rad : 0.5f)) * 0.4f * (0.6f + 0.8f * rand01());
+                    spawnFlick(px, py, pz,
+                        wDirX * spraySpd + rx * sideFan,
+                        0.7f * (0.65f + 0.70f * rand01()),
+                        wDirZ * spraySpd + rz * sideFan,
+                        0.60f * 0.85f * (0.70f + 0.60f * rand01()),
+                        0.12f * 0.85f * (0.75f + 0.50f * rand01()),
+                        0.38f + 0.28f * rand01());
+                }
+                if (rand01() < dt * 3.5f * slapRate) {
+                    float rx = -wDirZ, rz = wDirX;
+                    spawnCurtain(windX, waveY - 0.05f, windZ, rx, rz, wDirX, wDirZ,
+                        rad * 1.9f,
+                        0.70f * 0.50f * (0.80f + 0.45f * rand01()),
+                        3.60f * 0.50f * (0.55f + 0.35f * rand01()),
+                        0.48f + 0.26f * rand01());
+                }
+
+                // 2. Bucking / slamming radial impact splashes (Water Studio tuned!)
+                if (impact > 0.16f) {
+                    float impNorm = (impact - 0.16f) / 0.84f;
+                    if (impNorm > 1.0f) impNorm = 1.0f;
+                    float rawB = dt * 65.0f * impNorm * 0.45f;
+                    int burstCount = static_cast<int>(rawB) + (rand01() < (rawB - std::floor(rawB)) ? 1 : 0);
+                    if (burstCount > 6) burstCount = 6;
+                    for (int k = 0; k < burstCount; k++) {
+                        float ang = rand01() * 6.2831853f;
+                        float ca = std::cos(ang), sa = std::sin(ang);
+                        float px = bx + ca * (rad * (0.85f + 0.25f * rand01()));
+                        float pz = bz + sa * (rad * (0.85f + 0.25f * rand01()));
+                        float outSpd = 1.2f * (0.60f + 0.80f * rand01()) * (0.60f + 0.80f * impNorm);
+                        float upSpd  = 1.0f * (0.60f + 0.80f * rand01()) * (0.60f + 0.80f * impNorm);
+                        spawnFlick(px, waveY + 0.12f, pz,
+                            ca * outSpd + wDirX * 0.45f, upSpd, sa * outSpd + wDirZ * 0.45f,
+                            0.60f * 0.75f * (0.75f + 0.55f * rand01()),
+                            0.12f * 0.75f * (0.80f + 0.50f * rand01()),
+                            0.42f + 0.32f * rand01());
+                    }
+                    if (rand01() < dt * 5.5f * impNorm * 0.45f) {
+                        float ang = rand01() * 6.2831853f;
+                        float outX = std::cos(ang), outZ = std::sin(ang);
+                        float rx = -outZ, rz = outX;
+                        spawnCurtain(bx + outX * rad * 0.9f, waveY, bz + outZ * rad * 0.9f,
+                            rx, rz, outX, outZ,
+                            rad * 1.5f,
+                            0.70f * 0.60f * (0.90f + 0.60f * impNorm),
+                            3.60f * 0.60f * (0.45f + 0.45f * impNorm),
+                            0.45f + 0.28f * rand01());
+                    }
+                }
+            }
+        }
+
         int cCount = 0;
         for (int i = 0; i < MAX_C; i++) {
             if (!cAlive[i]) continue;
@@ -1557,6 +1693,7 @@ static void pollAndUploadShoreSdfTexture() {
 
     DWORD now = GetTickCount();
     bool needUpload = false;
+    bool isRgba = false;
     std::vector<unsigned char> pixels;
     int ox = 0, oz = 0, sz = 0;
 
@@ -1574,7 +1711,10 @@ static void pollAndUploadShoreSdfTexture() {
                         ox = hdr[0];
                         oz = hdr[1];
                         sz = hdr[2];
-                        pixels.resize(static_cast<size_t>(sz) * static_cast<size_t>(sz));
+                        size_t cellCount = static_cast<size_t>(sz) * static_cast<size_t>(sz);
+                        size_t payloadBytes = (fad.nFileSizeLow >= 12 + cellCount * 4) ? (cellCount * 4) : cellCount;
+                        isRgba = (payloadBytes == cellCount * 4);
+                        pixels.resize(payloadBytes);
                         ifs.read(reinterpret_cast<char*>(pixels.data()), static_cast<std::streamsize>(pixels.size()));
                         if (ifs.gcount() == static_cast<std::streamsize>(pixels.size())) {
                             g_lastSdfWriteTime = fad.ftLastWriteTime;
@@ -1607,11 +1747,20 @@ static void pollAndUploadShoreSdfTexture() {
             g_realGlTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             g_realGlTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         }
-        g_realGlTexImage2D(GL_TEXTURE_2D, 0, GL_R8, sz, sz, 0, GL_RED, GL_UNSIGNED_BYTE, pixels.data());
+        if (isRgba) {
+            g_realGlTexImage2D(GL_TEXTURE_2D, 0, 0x8058 /*GL_RGBA8*/, sz, sz, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+            size_t cellCount = static_cast<size_t>(sz) * static_cast<size_t>(sz);
+            g_shorePixels.resize(cellCount);
+            for (size_t i = 0; i < cellCount; i++) {
+                g_shorePixels[i] = pixels[i * 4];
+            }
+        } else {
+            g_realGlTexImage2D(GL_TEXTURE_2D, 0, GL_R8, sz, sz, 0, GL_RED, GL_UNSIGNED_BYTE, pixels.data());
+            g_shorePixels = std::move(pixels);
+        }
         g_shoreOriginX = static_cast<float>(ox);
         g_shoreOriginZ = static_cast<float>(oz);
         g_shoreSize = static_cast<float>(sz);
-        g_shorePixels = std::move(pixels);
         g_shorePixelDim = sz;
     }
 
@@ -1625,6 +1774,69 @@ static void advanceWs2FrameState() {
     // Keep 256x256 shoreline SDF synced once per frame (throttled internally to 300ms + FILETIME check)
     // so sailing away from spawn always updates coastal shoaling & beach surf!
     pollAndUploadShoreSdfTexture();
+
+    // Poll live boat hull poses (~60Hz) for cockpit water cutout
+    if (g_boatsPath.empty()) {
+        char appData[MAX_PATH] = {};
+        if (GetEnvironmentVariableA("APPDATA", appData, MAX_PATH) > 0) {
+            g_boatsPath = std::string(appData) + "\\Hytale\\ws2_boats.txt";
+        }
+    }
+    if (!g_boatsPath.empty() && now - g_lastBoatsPollTick >= 16) {
+        g_lastBoatsPollTick = now;
+        std::ifstream bfs(g_boatsPath);
+        if (bfs) {
+            int cnt = 0;
+            float bx = 0, by = 0, bz = 0, byaw = 0, bpitch = 0, broll = 0;
+            while (cnt < WS2_MAX_BOATS && (bfs >> bx >> by >> bz >> byaw >> bpitch >> broll)) {
+                g_boatPosYaw[cnt * 4 + 0] = bx;
+                g_boatPosYaw[cnt * 4 + 1] = by;
+                g_boatPosYaw[cnt * 4 + 2] = bz;
+                g_boatPosYaw[cnt * 4 + 3] = byaw;
+                g_boatPitchRoll[cnt * 4 + 0] = bpitch;
+                g_boatPitchRoll[cnt * 4 + 1] = broll;
+                g_boatPitchRoll[cnt * 4 + 2] = 0.0f;
+                g_boatPitchRoll[cnt * 4 + 3] = 0.0f;
+                cnt++;
+            }
+            g_boatCount = cnt;
+        }
+    }
+
+    // Poll live floating physics objects (~60Hz) for dynamic contact foam & wave-slap/impact splashes
+    if (g_bodiesPath.empty()) {
+        char appData[MAX_PATH] = {};
+        if (GetEnvironmentVariableA("APPDATA", appData, MAX_PATH) > 0) {
+            g_bodiesPath = std::string(appData) + "\\Hytale\\ws2_bodies.txt";
+        }
+    }
+    if (!g_bodiesPath.empty() && now - g_lastBodiesPollTick >= 16) {
+        g_lastBodiesPollTick = now;
+        std::ifstream pfs(g_bodiesPath);
+        if (pfs) {
+            int cnt = 0;
+            float px, py, pz, pyaw, ppitch, proll, hx, hy, hz, vx, vy, vz, imp, hollow = 0.0f;
+            while (cnt < WS2_MAX_BODIES && (pfs >> px >> py >> pz >> pyaw >> ppitch >> proll >> hx >> hy >> hz >> vx >> vy >> vz >> imp >> hollow)) {
+                g_bodyPosYaw[cnt * 4 + 0]    = px;
+                g_bodyPosYaw[cnt * 4 + 1]    = py;
+                g_bodyPosYaw[cnt * 4 + 2]    = pz;
+                g_bodyPosYaw[cnt * 4 + 3]    = pyaw;
+                g_bodyRotHalfX[cnt * 4 + 0]  = ppitch;
+                g_bodyRotHalfX[cnt * 4 + 1]  = proll;
+                g_bodyRotHalfX[cnt * 4 + 2]  = hx;
+                g_bodyRotHalfX[cnt * 4 + 3]  = imp;
+                g_bodyHalfYZVel[cnt * 4 + 0] = hy;
+                g_bodyHalfYZVel[cnt * 4 + 1] = hz;
+                g_bodyHalfYZVel[cnt * 4 + 2] = std::hypot(vx, vz);
+                g_bodyHalfYZVel[cnt * 4 + 3] = hollow;
+                g_bodyVelXYZ[cnt * 3 + 0]    = vx;
+                g_bodyVelXYZ[cnt * 3 + 1]    = vy;
+                g_bodyVelXYZ[cnt * 3 + 2]    = vz;
+                cnt++;
+            }
+            g_bodyCount = cnt;
+        }
+    }
 
     // Poll file at most once every 200ms
     if (now - g_lastPollTick >= 200 && !g_liveStatePath.empty()) {
@@ -1714,6 +1926,22 @@ static void pollAndUploadLiveSeaState(GLuint prog, bool allowStateAdvance) {
         }
         if (locs.fftFoamLoc >= 0 && g_realGlUniform1i) {
             g_realGlUniform1i(locs.fftFoamLoc, WS2_FFT_FOAM_TEX_UNIT);
+        }
+    }
+
+    if (locs.boatCountLoc >= 0 && g_realGlUniform1i) {
+        g_realGlUniform1i(locs.boatCountLoc, g_boatCount);
+        if (g_boatCount > 0 && g_realGlUniform4fv) {
+            if (locs.boatPosYawLoc    >= 0) g_realGlUniform4fv(locs.boatPosYawLoc,    g_boatCount, g_boatPosYaw);
+            if (locs.boatPitchRollLoc >= 0) g_realGlUniform4fv(locs.boatPitchRollLoc, g_boatCount, g_boatPitchRoll);
+        }
+    }
+    if (locs.bodyCountLoc >= 0 && g_realGlUniform1i) {
+        g_realGlUniform1i(locs.bodyCountLoc, g_bodyCount);
+        if (g_bodyCount > 0 && g_realGlUniform4fv) {
+            if (locs.bodyPosYawLoc    >= 0) g_realGlUniform4fv(locs.bodyPosYawLoc,    g_bodyCount, g_bodyPosYaw);
+            if (locs.bodyRotHalfXLoc  >= 0) g_realGlUniform4fv(locs.bodyRotHalfXLoc,  g_bodyCount, g_bodyRotHalfX);
+            if (locs.bodyHalfYZVelLoc >= 0) g_realGlUniform4fv(locs.bodyHalfYZVelLoc, g_bodyCount, g_bodyHalfYZVel);
         }
     }
 }
@@ -2367,6 +2595,13 @@ static Ws2UniformLocs queryWs2Uniforms(GLuint program) {
         locs.fftDispLoc         = g_realGlGetUniformLocation(program, "uWs2FftDisp");
         locs.fftGradLoc         = g_realGlGetUniformLocation(program, "uWs2FftGrad");
         locs.fftFoamLoc         = g_realGlGetUniformLocation(program, "uWs2FftFoam");
+        locs.boatCountLoc       = g_realGlGetUniformLocation(program, "uWs2BoatCount");
+        locs.boatPosYawLoc      = g_realGlGetUniformLocation(program, "uWs2BoatPosYaw");
+        locs.boatPitchRollLoc   = g_realGlGetUniformLocation(program, "uWs2BoatPitchRoll");
+        locs.bodyCountLoc       = g_realGlGetUniformLocation(program, "uWs2BodyCount");
+        locs.bodyPosYawLoc      = g_realGlGetUniformLocation(program, "uWs2BodyPosYaw");
+        locs.bodyRotHalfXLoc    = g_realGlGetUniformLocation(program, "uWs2BodyRotHalfX");
+        locs.bodyHalfYZVelLoc   = g_realGlGetUniformLocation(program, "uWs2BodyHalfYZVel");
         locs.oitParamsLoc       = g_realGlGetUniformLocation(program, "uOITParams");
     }
     return locs;

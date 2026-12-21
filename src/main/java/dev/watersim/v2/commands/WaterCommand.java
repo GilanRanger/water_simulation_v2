@@ -14,6 +14,7 @@ import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
 import dev.watersim.v2.physics.BoatWaveBuoyancySystem;
+import dev.watersim.v2.physics.FloatingRigidBodySystem;
 import dev.watersim.v2.state.PlayerWaterModeRegistry;
 import dev.watersim.v2.state.VisualMode;
 import dev.watersim.v2.visual.WaveCrestSpraySystem;
@@ -35,7 +36,8 @@ public final class WaterCommand extends AbstractCommandCollection {
         @Nonnull WaveField waveField,
         @Nonnull PlayerWaterModeRegistry modeRegistry,
         @Nonnull WaveCrestSpraySystem spraySystem,
-        @Nullable BoatWaveBuoyancySystem boatSystem
+        @Nullable BoatWaveBuoyancySystem boatSystem,
+        @Nullable FloatingRigidBodySystem rigidBodySystem
     ) {
         super("water", "Control Gerstner water simulation");
         addSubCommand(new StatusSubCommand(waveField, modeRegistry, spraySystem));
@@ -44,6 +46,12 @@ public final class WaterCommand extends AbstractCommandCollection {
         addSubCommand(new FxSubCommand(spraySystem));
         if (boatSystem != null) {
             addSubCommand(new SailSubCommand(boatSystem));
+        }
+        if (rigidBodySystem != null) {
+            addSubCommand(new PrismSubCommand(rigidBodySystem));
+            addSubCommand(new BowlSubCommand(rigidBodySystem));
+            addSubCommand(new SloopSubCommand(rigidBodySystem));
+            addSubCommand(new ClearPrismsSubCommand(rigidBodySystem));
         }
     }
 
@@ -219,6 +227,144 @@ public final class WaterCommand extends AbstractCommandCollection {
                 }
                 default -> context.sendMessage(Message.raw("[WaterSimV2] Usage: /water sail <stop|slow|half|full|reverse>"));
             }
+        }
+    }
+
+    private static final class PrismSubCommand extends AbstractPlayerCommand {
+        private final FloatingRigidBodySystem rigidBodySystem;
+
+        PrismSubCommand(FloatingRigidBodySystem rigidBodySystem) {
+            super("prism", "Spawn a 4x3x3 floating wooden prism physics object ahead of you");
+            this.rigidBodySystem = rigidBodySystem;
+        }
+
+        @Override
+        protected void execute(
+            @Nonnull CommandContext context,
+            @Nonnull Store<EntityStore> store,
+            @Nonnull Ref<EntityStore> ref,
+            @Nonnull PlayerRef playerRef,
+            @Nonnull World world
+        ) {
+            TransformComponent tc = store.getComponent(ref, TransformComponent.getComponentType());
+            if (tc == null) return;
+            Vector3d pos = tc.getPosition();
+            float yaw = tc.getRotation().yaw();
+            double fwdX = -Math.sin(yaw);
+            double fwdZ = -Math.cos(yaw);
+            double sx = pos.x + fwdX * 8.0;
+            double sy = pos.y + 3.0;
+            double sz = pos.z + fwdZ * 8.0;
+
+            int spawned = rigidBodySystem.spawnWoodenPrism(store, sx, sy, sz);
+            if (spawned > 0) {
+                context.sendMessage(Message.raw(String.format(
+                    Locale.ROOT,
+                    "[WaterSimV2] Spawned 4x3x3 wooden prism (%d blocks) at (%.1f, %.1f, %.1f). Total active: %d",
+                    spawned, sx, sy, sz, rigidBodySystem.getActiveBodyCount()
+                )));
+            } else {
+                context.sendMessage(Message.raw("[WaterSimV2] Failed to spawn wooden prism."));
+            }
+        }
+    }
+
+    private static final class BowlSubCommand extends AbstractPlayerCommand {
+        private final FloatingRigidBodySystem rigidBodySystem;
+
+        BowlSubCommand(FloatingRigidBodySystem rigidBodySystem) {
+            super("bowl", "Spawn a hollow 5x3x7 wooden ship bowl with dry interior cutout & walkable deck");
+            this.rigidBodySystem = rigidBodySystem;
+        }
+
+        @Override
+        protected void execute(
+            @Nonnull CommandContext context,
+            @Nonnull Store<EntityStore> store,
+            @Nonnull Ref<EntityStore> ref,
+            @Nonnull PlayerRef playerRef,
+            @Nonnull World world
+        ) {
+            TransformComponent tc = store.getComponent(ref, TransformComponent.getComponentType());
+            if (tc == null) return;
+            Vector3d pos = tc.getPosition();
+            float yaw = tc.getRotation().yaw();
+            double fwdX = -Math.sin(yaw);
+            double fwdZ = -Math.cos(yaw);
+            double sx = pos.x + fwdX * 10.0;
+            double sy = pos.y + 3.0;
+            double sz = pos.z + fwdZ * 10.0;
+
+            int spawned = rigidBodySystem.spawnWoodenBowl(store, sx, sy, sz);
+            if (spawned > 0) {
+                context.sendMessage(Message.raw(String.format(
+                    Locale.ROOT,
+                    "[WaterSimV2] Spawned 5x3x7 hollow wooden bowl (%d blocks) at (%.1f, %.1f, %.1f). Jump aboard to ride!",
+                    spawned, sx, sy, sz
+                )));
+            } else {
+                context.sendMessage(Message.raw("[WaterSimV2] Failed to spawn wooden bowl."));
+            }
+        }
+    }
+
+    private static final class SloopSubCommand extends AbstractPlayerCommand {
+        private final FloatingRigidBodySystem rigidBodySystem;
+
+        SloopSubCommand(FloatingRigidBodySystem rigidBodySystem) {
+            super("sloop", "Spawn the Sea of Thieves-inspired Pirate Sloop with sails, quarterdeck, cutout & walkable deck");
+            this.rigidBodySystem = rigidBodySystem;
+        }
+
+        @Override
+        protected void execute(
+            @Nonnull CommandContext context,
+            @Nonnull Store<EntityStore> store,
+            @Nonnull Ref<EntityStore> ref,
+            @Nonnull PlayerRef playerRef,
+            @Nonnull World world
+        ) {
+            TransformComponent tc = store.getComponent(ref, TransformComponent.getComponentType());
+            if (tc == null) return;
+            Vector3d pos = tc.getPosition();
+            float yaw = tc.getRotation().yaw();
+            double fwdX = -Math.sin(yaw);
+            double fwdZ = -Math.cos(yaw);
+            double sx = pos.x + fwdX * 14.0;
+            double sy = pos.y + 3.0;
+            double sz = pos.z + fwdZ * 14.0;
+
+            int spawned = rigidBodySystem.spawnPirateSloop(store, sx, sy, sz);
+            if (spawned > 0) {
+                context.sendMessage(Message.raw(String.format(
+                    Locale.ROOT,
+                    "[WaterSimV2] Spawned Pirate Sloop (%d blocks) at (%.1f, %.1f, %.1f). Ahoy — jump aboard!",
+                    spawned, sx, sy, sz
+                )));
+            } else {
+                context.sendMessage(Message.raw("[WaterSimV2] Failed to spawn Pirate Sloop."));
+            }
+        }
+    }
+
+    private static final class ClearPrismsSubCommand extends AbstractPlayerCommand {
+        private final FloatingRigidBodySystem rigidBodySystem;
+
+        ClearPrismsSubCommand(FloatingRigidBodySystem rigidBodySystem) {
+            super("clearprisms", "Remove all spawned floating physics prisms");
+            this.rigidBodySystem = rigidBodySystem;
+        }
+
+        @Override
+        protected void execute(
+            @Nonnull CommandContext context,
+            @Nonnull Store<EntityStore> store,
+            @Nonnull Ref<EntityStore> ref,
+            @Nonnull PlayerRef playerRef,
+            @Nonnull World world
+        ) {
+            int removed = rigidBodySystem.clearAll(store);
+            context.sendMessage(Message.raw("[WaterSimV2] Cleared " + removed + " floating prism(s)."));
         }
     }
 }

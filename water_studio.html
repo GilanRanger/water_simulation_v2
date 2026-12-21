@@ -122,10 +122,12 @@
         <button data-cam="shore">Shore &amp; Cove</button>
         <button data-cam="topdown">Top-Down (test_12)</button>
         <button data-cam="ocean">Open Ocean (SoT)</button>
+        <button data-cam="prism">Prism Close-Up</button>
         <button data-cam="cliff">Beach Close-Up</button>
       </div>
       <div class="hud-group">
         <button id="btn-sim" class="active" title="Switch between 3-Cascade JONSWAP Tessendorf FFT (Sea of Thieves) and 12-Wave Gerstner">Sim: JONSWAP FFT</button>
+        <button id="btn-prism-drop" title="Drop the 4x3x3 wooden prism from 6m up to test splashdown & bucking splashes">Drop / Slam Prism</button>
         <button id="btn-spray-loop" title="Switch to an empty dark Particle Zoo with Curtain, Combined, and Flicks lined up on repeat">Spray Zoo: Off</button>
         <button id="btn-play">Pause</button>
         <button id="btn-ab" class="warn" title="Toggle between old test_12 behavior and new anti-grid / smooth coastal shading">Mode: Proposed Fix</button>
@@ -274,6 +276,26 @@ const DEFAULTS = {
   flickWidth: 0.12,         // Tapered splash ribbon thickness (m)
   flickForce: 2.4,          // Upward/outward launch velocity off crest (m/s)
   flickGravity: 7.0,        // Gravity pulling ballistic streaks back into wave (m/s^2)
+
+  // Physics Object (4x3x3 Wooden Prism) Foam & Splash Tuning (calmer ~1/3x velocities!)
+  prismEnabled: true,
+  bodyCollarAmt: 0.85,
+  bodyCollarWidth: 0.55,
+  bodyWindPileAmt: 0.80,
+  bodyRippleAmt: 0.70,
+  bodyRippleSpeed: 4.5,
+  slapRate: 0.40,
+  slapVel: 1.2,
+  slapUpVel: 0.7,
+  slapSideFan: 0.4,
+  slapCurtainScale: 0.50,
+  slapFlickScale: 0.85,
+  impactThresh: 0.16,
+  impactRate: 0.45,
+  impactOutVel: 1.2,
+  impactUpVel: 1.0,
+  impactCurtainScale: 0.60,
+  impactFlickScale: 0.75,
 
   // Debug
   debugView: 0
@@ -438,6 +460,29 @@ const SECTIONS = [
       { key: 'flickWidth', label: '[Flicks] Streak Width (m)', min: 0.04, max: 0.45, step: 0.01 },
       { key: 'flickForce', label: '[Flicks] Crest Launch Speed', min: 1.0, max: 9.0, step: 0.2 },
       { key: 'flickGravity', label: '[Flicks] Ballistic Gravity', min: 2.0, max: 16.0, step: 0.2 }
+    ]
+  },
+  {
+    title: 'Physics Object Foam & Splashes (4x3x3 Prism)', open: true,
+    items: [
+      { key: 'prismEnabled', label: 'Show Floating 4x3x3 Prism', type: 'bool' },
+      { key: 'bodyCollarAmt', label: '[Foam] Contact Collar Amt', min: 0.0, max: 1.5, step: 0.05 },
+      { key: 'bodyCollarWidth', label: '[Foam] Contact Collar Width (m)', min: 0.15, max: 1.8, step: 0.05 },
+      { key: 'bodyWindPileAmt', label: '[Foam] Windward Pile-Up Amt', min: 0.0, max: 1.5, step: 0.05 },
+      { key: 'bodyRippleAmt', label: '[Foam] Radiating Ripple Amt', min: 0.0, max: 1.5, step: 0.05 },
+      { key: 'bodyRippleSpeed', label: '[Foam] Ripple Wave Speed', min: 1.0, max: 10.0, step: 0.2 },
+      { key: 'slapRate', label: '[Wave-Slap] Spawn Amount', min: 0.0, max: 3.0, step: 0.05 },
+      { key: 'slapVel', label: '[Wave-Slap] Forward Vel (m/s)', min: 0.4, max: 8.0, step: 0.1 },
+      { key: 'slapUpVel', label: '[Wave-Slap] Upward Vel (m/s)', min: 0.4, max: 6.0, step: 0.1 },
+      { key: 'slapSideFan', label: '[Wave-Slap] Side Fan Vel', min: 0.0, max: 4.0, step: 0.1 },
+      { key: 'slapCurtainScale', label: '[Wave-Slap] Curtain Scale', min: 0.2, max: 2.5, step: 0.05 },
+      { key: 'slapFlickScale', label: '[Wave-Slap] Flick Size Scale', min: 0.2, max: 2.5, step: 0.05 },
+      { key: 'impactThresh', label: '[Buck/Slam] Impact Threshold', min: 0.05, max: 0.60, step: 0.02 },
+      { key: 'impactRate', label: '[Buck/Slam] Burst Amount', min: 0.0, max: 3.0, step: 0.05 },
+      { key: 'impactOutVel', label: '[Buck/Slam] Radial Out Vel (m/s)', min: 0.4, max: 7.0, step: 0.1 },
+      { key: 'impactUpVel', label: '[Buck/Slam] Upward Vel (m/s)', min: 0.4, max: 7.0, step: 0.1 },
+      { key: 'impactCurtainScale', label: '[Buck/Slam] Curtain Scale', min: 0.2, max: 2.5, step: 0.05 },
+      { key: 'impactFlickScale', label: '[Buck/Slam] Flick Size Scale', min: 0.2, max: 2.5, step: 0.05 }
     ]
   }
 ];
@@ -1016,6 +1061,12 @@ uniform float uContactFoamAmt;
 uniform float uShoreAlphaFeather;
 
 uniform int uDebugView;
+uniform int uBodyEnabled;
+uniform vec4 uBodyPosYaw;
+uniform vec4 uBodyRotHalfX;
+uniform vec4 uBodyHalfYZVel;
+uniform vec4 uBodyFoamA;
+uniform float uBodyRippleSpeed;
 uniform vec4 uWaves[12];
 uniform vec2 uParams[12];
 
@@ -1403,7 +1454,43 @@ void main() {
   float cThresh = clamp(0.92 - contactField * 1.10, 0.10, 0.94);
   float contactFoam = smoothstep(cThresh - softEdge, cThresh + softEdge, laceHeight) * smoothstep(0.08, 0.26, contactField);
 
-  float totalFoam = clamp(max(crestFoam, max(sdfBeachFoam, contactFoam)), 0.0, 0.95);
+  // Dynamic Physics Object (4x3x3 Prism) Contact Foam Collar + Windward Pile-Up + Radiating Buck Ripples
+  float bodyFoam = 0.0;
+  if (uBodyEnabled == 1) {
+    vec3 bHalf = vec3(uBodyRotHalfX.z, uBodyHalfYZVel.x, uBodyHalfYZVel.y);
+    vec3 bd = vWorldPos - uBodyPosYaw.xyz;
+    float maxR = length(bHalf) + 3.2;
+    if (dot(bd, bd) < maxR * maxR) {
+      float sy = sin(uBodyPosYaw.w), cy = cos(uBodyPosYaw.w);
+      float sp = sin(uBodyRotHalfX.x), cp = cos(uBodyRotHalfX.x);
+      float sr = sin(uBodyRotHalfX.y), cr = cos(uBodyRotHalfX.y);
+      vec3 bfwd   = vec3(-sy * cp, sp, -cy * cp);
+      vec3 bright = vec3( cr * cy + sr * sp * sy, sr * cp, -cr * sy + sr * sp * cy);
+      vec3 bup    = vec3(-sr * cy + cr * sp * sy, cr * cp,  sr * sy + cr * sp * cy);
+      vec3 lp = vec3(dot(bd, bright), dot(bd, bup), dot(bd, bfwd));
+      vec3 bq = abs(lp) - bHalf;
+      float sdBox = length(max(bq, vec3(0.0))) + min(max(bq.x, max(bq.y, bq.z)), 0.0);
+      if (sdBox < 2.8) {
+        float impact = uBodyRotHalfX.w;
+        float bspd = uBodyHalfYZVel.z;
+        float bn1 = simplexD(vWorldPos.xz * 1.15 + vec2(-uTime * 0.65, uTime * 0.42)).x;
+        float bn2 = simplexD(vWorldPos.xz * 2.60 - vec2(uTime * 0.90, -uTime * 0.55)).x;
+        float wD = sdBox + bn1 * 0.24 + bn2 * 0.10;
+        float collar = (1.0 - smoothstep(-0.05, uBodyFoamA.y + impact * 0.45, wD)) * (0.72 + 0.28 * (bn2 * 0.5 + 0.5)) * uBodyFoamA.x;
+        vec2 wDir = vec2(-0.882948, -0.469472);
+        vec2 outXZ = normalize(bd.xz + vec2(1e-4));
+        float windward = clamp(dot(outXZ, -wDir) * 0.65 + 0.35, 0.0, 1.0);
+        float windPile = (1.0 - smoothstep(0.0, 1.25, wD)) * windward * (0.45 + 0.55 * smoothstep(-0.2, 0.6, bn1)) * uBodyFoamA.z;
+        float ringStr = clamp(0.28 + impact * 0.95 + bspd * 0.12, 0.28, 1.0);
+        float ringWave = smoothstep(0.35, 0.88, 0.5 + 0.5 * sin(wD * 5.2 - uTime * uBodyRippleSpeed));
+        float ringEnv = (1.0 - smoothstep(0.15, 1.65 + impact * 0.90, max(0.0, wD))) * smoothstep(-0.15, 0.12, sdBox);
+        float ripples = ringWave * ringEnv * ringStr * uBodyFoamA.w;
+        bodyFoam = clamp(max(max(collar, windPile), ripples), 0.0, 0.95);
+      }
+    }
+  }
+
+  float totalFoam = clamp(max(crestFoam, max(max(sdfBeachFoam, contactFoam), bodyFoam)), 0.0, 0.96);
 
   // Matte painted foam suppresses mirror reflections & harsh sparkles cleanly
   float wetMask = 1.0 - totalFoam * 0.85;
@@ -1562,6 +1649,7 @@ const CAM_VIEWS = {
   shore:   { target: [-2, 0, -4],  yaw: 0.65, pitch: 0.42, dist: 44 },
   topdown: { target: [-4, 0, -10], yaw: 0.40, pitch: 1.25, dist: 34 },
   ocean:   { target: [34, 0, 32],  yaw: 0.60, pitch: 0.16, dist: 32 },
+  prism:   { target: [0, 0.8, 54], yaw: 0.72, pitch: 0.30, dist: 14.5 },
   cliff:   { target: [-6, 0, -22], yaw: 1.05, pitch: 0.34, dist: 19 }
 };
 let cam = { ...CAM_VIEWS.shore, target: [...CAM_VIEWS.shore.target] };
@@ -2553,6 +2641,86 @@ class GpuSeaSpraySystem {
       }
     }
 
+    // 1b. Physics Object (4x3x3 Wooden Prism) Wave-Slap Spray & Bucking/Slamming Impact Splashes
+    if (dt > 0.0 && !P.sprayLabMode && P.prismEnabled && window._studioPrism) {
+      const pr = window._studioPrism;
+      const rad = Math.max(pr.hx, pr.hz);
+      const windX = pr.x - wDirX * rad;
+      const windZ = pr.z - wDirZ * rad;
+      const ws = fftOcean.sampleCPU(0, windX, windZ);
+      const wm = fftOcean.sampleCPU(1, windX, windZ);
+      const wc = fftOcean.sampleCPU(2, windX, windZ);
+      const waveY = (ws.dy * P.swellScale + wm.dy * P.midScale + wc.dy * P.chopScale) * P.ampScale;
+      const inWater = (waveY > pr.y - pr.hy * 1.1 && waveY < pr.y + pr.hy * 1.6);
+
+      if (inWater) {
+        // Directional wave-slap spray on the windward face
+        const waveSlope = Math.hypot((ws.sx * P.swellScale + wm.sx * P.midScale) * P.ampScale, (ws.sz * P.swellScale + wm.sz * P.midScale) * P.ampScale);
+        const slapFactor = (0.35 + waveSlope * 2.2 + pr.impact * 1.2) * P.slapRate;
+        if (Math.random() < dt * 26.0 * slapFactor) {
+          const rx = -wDirZ, rz = wDirX;
+          const along = (Math.random() - 0.5) * rad * 2.0;
+          const px = windX + rx * along;
+          const pz = windZ + rz * along;
+          const spd = P.slapVel * (0.65 + 0.70 * Math.random() + waveSlope * 0.65);
+          const sideFan = (along / Math.max(rad, 0.5)) * P.slapSideFan * (0.6 + 0.8 * Math.random());
+          this._spawnFlick(
+            px, waveY + 0.08, pz,
+            wDirX * spd + rx * sideFan,
+            P.slapUpVel * (0.65 + 0.70 * Math.random()),
+            wDirZ * spd + rz * sideFan,
+            P.flickLength * P.slapFlickScale * (0.7 + 0.6 * Math.random()),
+            P.flickWidth * P.slapFlickScale * (0.75 + 0.5 * Math.random()),
+            0.38 + Math.random() * 0.28
+          );
+        }
+        if (Math.random() < dt * 3.5 * slapFactor) {
+          const rx = -wDirZ, rz = wDirX;
+          this._spawnCurtain(
+            windX, waveY - 0.05, windZ, rx, rz, wDirX, wDirZ,
+            rad * 1.9,
+            P.curtainHeight * P.slapCurtainScale * (0.8 + 0.45 * Math.random()),
+            P.curtainReach * P.slapCurtainScale * (0.55 + 0.35 * Math.random()),
+            0.48 + Math.random() * 0.26
+          );
+        }
+
+        // Bucking / slamming radial impact splashes
+        if (pr.impact > P.impactThresh && P.impactRate > 0.01) {
+          const impNorm = Math.min(1.0, (pr.impact - P.impactThresh) / Math.max(0.1, 1.0 - P.impactThresh));
+          const rawB = dt * 65.0 * impNorm * P.impactRate;
+          const burst = Math.min(8, Math.floor(rawB) + (Math.random() < (rawB % 1) ? 1 : 0));
+          for (let k = 0; k < burst; k++) {
+            const ang = Math.random() * Math.PI * 2.0;
+            const ca = Math.cos(ang), sa = Math.sin(ang);
+            const px = pr.x + ca * rad * (0.85 + 0.25 * Math.random());
+            const pz = pr.z + sa * rad * (0.85 + 0.25 * Math.random());
+            const outSpd = P.impactOutVel * (0.6 + 0.8 * Math.random()) * (0.6 + 0.8 * impNorm);
+            const upSpd  = P.impactUpVel  * (0.6 + 0.8 * Math.random()) * (0.6 + 0.8 * impNorm);
+            this._spawnFlick(
+              px, waveY + 0.12, pz,
+              ca * outSpd + wDirX * 0.45, upSpd, sa * outSpd + wDirZ * 0.45,
+              P.flickLength * P.impactFlickScale * (0.75 + 0.55 * Math.random()),
+              P.flickWidth * P.impactFlickScale * (0.8 + 0.5 * Math.random()),
+              0.42 + Math.random() * 0.32
+            );
+          }
+          if (Math.random() < dt * 5.5 * impNorm * P.impactRate) {
+            const ang = Math.random() * Math.PI * 2.0;
+            const outX = Math.cos(ang), outZ = Math.sin(ang);
+            this._spawnCurtain(
+              pr.x + outX * rad * 0.9, waveY, pr.z + outZ * rad * 0.9,
+              -outZ, outX, outX, outZ,
+              rad * 1.5,
+              P.curtainHeight * P.impactCurtainScale * (0.9 + 0.6 * impNorm),
+              P.curtainReach * P.impactCurtainScale * (0.45 + 0.45 * impNorm),
+              0.45 + Math.random() * 0.28
+            );
+          }
+        }
+      }
+    }
+
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
@@ -2705,7 +2873,105 @@ const terrainMesh = buildGridMesh(300, 140);
 const oceanMesh = buildGridMesh(300, 240);
 const zooGridMesh = buildGridMesh(56, 2);
 const fftOcean = new JonswapFftOcean(gl, 64);
-const spraySystem = new GpuSeaSpraySystem(gl, 140, 650);
+fftOcean.sampleCPU = function(cIdx, wx, wz) {
+  const c = this.cascades[cIdx];
+  const N = 64, mask = 63;
+  const ix = Math.floor((wx / c.L) * N) & mask;
+  const iz = Math.floor((wz / c.L) * N) & mask;
+  const o = (iz * N + ix) * 4;
+  return { dx: c.dispRGBA[o], dy: c.dispRGBA[o + 1], dz: c.dispRGBA[o + 2], sx: c.gradRGBA[o], sz: c.gradRGBA[o + 1] };
+};
+const spraySystem = new GpuSeaSpraySystem(gl, 160, 800);
+
+// Wooden 4x3x3 floating prism renderer & 6-DOF Archimedes physics (for interactive studio tuning!)
+const PRISM_VS = `#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNorm;
+uniform mat4 uVP;
+uniform vec4 uPosYaw;
+uniform vec4 uRotHalfX;
+uniform vec2 uHalfYZ;
+out vec3 vLocalPos;
+out vec3 vWorldNorm;
+out vec3 vWorldPos;
+void main() {
+  float sy = sin(uPosYaw.w), cy = cos(uPosYaw.w);
+  float sp = sin(uRotHalfX.x), cp = cos(uRotHalfX.x);
+  float sr = sin(uRotHalfX.y), cr = cos(uRotHalfX.y);
+  vec3 fwd   = vec3(-sy * cp, sp, -cy * cp);
+  vec3 right = vec3( cr * cy + sr * sp * sy, sr * cp, -cr * sy + sr * sp * cy);
+  vec3 up    = vec3(-sr * cy + cr * sp * sy, cr * cp,  sr * sy + cr * sp * cy);
+  vec3 scaled = aPos * vec3(uRotHalfX.z, uHalfYZ.x, uHalfYZ.y);
+  vLocalPos = scaled;
+  vWorldPos = uPosYaw.xyz + right * scaled.x + up * scaled.y + fwd * scaled.z;
+  vWorldNorm = normalize(right * aNorm.x + up * aNorm.y + fwd * aNorm.z);
+  gl_Position = uVP * vec4(vWorldPos, 1.0);
+}`;
+const PRISM_FS = `#version 300 es
+precision highp float;
+in vec3 vLocalPos;
+in vec3 vWorldNorm;
+in vec3 vWorldPos;
+uniform vec3 uSunDir;
+uniform vec3 uSunCol;
+uniform vec3 uSkyHorCol;
+out vec4 fragColor;
+void main() {
+  // Procedural 1x1x1 wooden plank grid matching Hytale's 4x3x3 Wood_Drywood_Planks prism
+  vec3 grid = abs(fract(vLocalPos + vec3(0.0, 0.5, 0.5)) - 0.5);
+  float seam = 1.0 - smoothstep(0.45, 0.495, max(grid.x, max(grid.y, grid.z)));
+  float plank = 0.88 + 0.12 * sin(vLocalPos.y * 19.0 + vLocalPos.x * 3.0);
+  vec3 woodCol = vec3(0.56, 0.42, 0.27) * plank * mix(0.65, 1.0, seam);
+  float ndl = max(dot(normalize(vWorldNorm), normalize(uSunDir)), 0.0);
+  vec3 lit = woodCol * (0.36 + 0.78 * ndl * uSunCol);
+  fragColor = vec4(lit, 1.0);
+}`;
+const prismProg = createProgram(PRISM_VS, PRISM_FS);
+const prismVao = gl.createVertexArray();
+{
+  const pV = new Float32Array([
+     1,-1,-1, 1,0,0,  1, 1,-1, 1,0,0,  1, 1, 1, 1,0,0,  1,-1, 1, 1,0,0,
+    -1,-1, 1,-1,0,0, -1, 1, 1,-1,0,0, -1, 1,-1,-1,0,0, -1,-1,-1,-1,0,0,
+    -1, 1,-1, 0,1,0, -1, 1, 1, 0,1,0,  1, 1, 1, 0,1,0,  1, 1,-1, 0,1,0,
+    -1,-1, 1, 0,-1,0,-1,-1,-1, 0,-1,0, 1,-1,-1, 0,-1,0, 1,-1, 1, 0,-1,0,
+    -1,-1, 1, 0,0,1,  1,-1, 1, 0,0,1,  1, 1, 1, 0,0,1, -1, 1, 1, 0,0,1,
+     1,-1,-1, 0,0,-1,-1,-1,-1, 0,0,-1,-1, 1,-1, 0,0,-1, 1, 1,-1, 0,0,-1
+  ]);
+  const pI = new Uint16Array([0,1,2,0,2,3, 4,5,6,4,6,7, 8,9,10,8,10,11, 12,13,14,12,14,15, 16,17,18,16,18,19, 20,21,22,20,22,23]);
+  gl.bindVertexArray(prismVao);
+  const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, pV, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+  const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, pI, gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+}
+window._studioPrism = {
+  x: 0.0, y: 1.0, z: 54.0, vx: 0, vy: 0, vz: 0,
+  yaw: 0.35, pitch: 0, roll: 0, pVel: 0, rVel: 0,
+  hx: 2.0, hy: 1.5, hz: 1.5, impact: 0.0, prevSub: 0.55
+};
+function stepStudioPrism(dt) {
+  if (!P.prismEnabled || P.sprayLabMode || dt <= 0) return;
+  const pr = window._studioPrism;
+  const sC = fftOcean.sampleCPU(0, pr.x, pr.z), mC = fftOcean.sampleCPU(1, pr.x, pr.z), cC = fftOcean.sampleCPU(2, pr.x, pr.z);
+  const wY = (sC.dy * P.swellScale + mC.dy * P.midScale + cC.dy * P.chopScale) * P.ampScale;
+  const sub = Math.max(0, Math.min(1, (wY - (pr.y - pr.hy)) / (2 * pr.hy)));
+  const ay = (sub / 0.55 - 1.0) * 9.81 - pr.vy * (0.2 + 2.8 * sub);
+  pr.vy += Math.max(-22, Math.min(22, ay)) * dt;
+  pr.y += pr.vy * dt;
+  const sx = (sC.sx * P.swellScale + mC.sx * P.midScale) * P.ampScale;
+  const sz = (sC.sz * P.swellScale + mC.sz * P.midScale) * P.ampScale;
+  const tPitch = Math.max(-0.65, Math.min(0.65, Math.atan(-sz * 0.95)));
+  const tRoll  = Math.max(-0.65, Math.min(0.65, Math.atan( sx * 0.95)));
+  pr.pVel += (16.0 * (tPitch - pr.pitch) - 4.2 * pr.pVel) * dt;
+  pr.rVel += (16.0 * (tRoll  - pr.roll)  - 4.2 * pr.rVel) * dt;
+  pr.pitch += pr.pVel * dt; pr.roll += pr.rVel * dt;
+  const subRate = Math.max(0, (sub - pr.prevSub) / Math.max(dt, 0.01));
+  pr.prevSub = sub;
+  const plunge = (sub > 0.05) ? Math.max(0, -pr.vy - 0.55) * 0.32 : 0.0;
+  const slap = (sub > 0.05 && sub < 0.92) ? (subRate * 0.6 + (Math.abs(pr.pVel) + Math.abs(pr.rVel)) * 0.22) : 0.0;
+  pr.impact = Math.max(Math.min(1.0, plunge + slap), pr.impact * Math.exp(-2.6 * dt));
+}
 
 const U = {};
 for (const name of [
@@ -2716,7 +2982,8 @@ for (const name of [
   'uSssIntensity','uSssEmerald','uSssMint','uSssBackPower','uSimplexStrength','uSimplexScale','uRippleWarp','uGrazingAA',
   'uSkyTopCol','uSkyHorCol','uSunCol','uFresnelStrength','uSunPathStrength','uSparkleStrength',
   'uWhitecapAmt','uWhitecapThresh','uFoamErosion','uFoamThickness','uSubBubbleDepth','uFoamScale','uWebWarp','uCrestFoamAmt','uMilkyTrailAmt','uShoreSurfAmt','uSurfBandWidth',
-  'uContactFoamAmt','uShoreAlphaFeather','uDebugView'
+  'uContactFoamAmt','uShoreAlphaFeather','uDebugView',
+  'uBodyEnabled','uBodyPosYaw','uBodyRotHalfX','uBodyHalfYZVel','uBodyFoamA','uBodyRippleSpeed'
 ]) { U[name] = gl.getUniformLocation(oceanProg, name); }
 
 let playing = true, simTime = 0, lastFrame = performance.now(), frames = 0, fpsTimer = lastFrame;
@@ -2812,6 +3079,24 @@ function render(now) {
   gl.bindVertexArray(terrainMesh.vao);
   gl.drawElements(gl.TRIANGLES, terrainMesh.count, gl.UNSIGNED_INT, 0);
 
+  // 2b. Floating 4x3x3 Wooden Prism Physics Object
+  stepStudioPrism(playing ? dt : 0.0);
+  if (P.prismEnabled && window._studioPrism) {
+    const pr = window._studioPrism;
+    gl.enable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.useProgram(prismProg);
+    gl.uniformMatrix4fv(gl.getUniformLocation(prismProg, 'uVP'), false, vp);
+    gl.uniform4f(gl.getUniformLocation(prismProg, 'uPosYaw'), pr.x, pr.y, pr.z, pr.yaw);
+    gl.uniform4f(gl.getUniformLocation(prismProg, 'uRotHalfX'), pr.pitch, pr.roll, pr.hx, pr.impact);
+    gl.uniform2f(gl.getUniformLocation(prismProg, 'uHalfYZ'), pr.hy, pr.hz);
+    gl.uniform3fv(gl.getUniformLocation(prismProg, 'uSunDir'), sunDir);
+    gl.uniform3fv(gl.getUniformLocation(prismProg, 'uSunCol'), sunCol);
+    gl.uniform3fv(gl.getUniformLocation(prismProg, 'uSkyHorCol'), skyHor);
+    gl.bindVertexArray(prismVao);
+    gl.drawElements(gl.TRIANGLES, 36, gl.UNSIGNED_SHORT, 0);
+  }
+
   // 3. Ocean Surface
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -2890,6 +3175,15 @@ function render(now) {
   gl.uniform1f(U.uContactFoamAmt, P.contactFoamAmt);
   gl.uniform1f(U.uShoreAlphaFeather, P.shoreAlphaFeather);
   gl.uniform1i(U.uDebugView, P.debugView);
+  const prU = window._studioPrism;
+  gl.uniform1i(U.uBodyEnabled, (P.prismEnabled && prU) ? 1 : 0);
+  if (prU) {
+    gl.uniform4f(U.uBodyPosYaw, prU.x, prU.y, prU.z, prU.yaw);
+    gl.uniform4f(U.uBodyRotHalfX, prU.pitch, prU.roll, prU.hx, prU.impact);
+    gl.uniform4f(U.uBodyHalfYZVel, prU.hy, prU.hz, Math.hypot(prU.vx, prU.vz), prU.vy);
+    gl.uniform4f(U.uBodyFoamA, P.bodyCollarAmt, P.bodyCollarWidth, P.bodyWindPileAmt, P.bodyRippleAmt);
+    gl.uniform1f(U.uBodyRippleSpeed, P.bodyRippleSpeed);
+  }
 
   gl.bindVertexArray(oceanMesh.vao);
   gl.drawElements(gl.TRIANGLES, oceanMesh.count, gl.UNSIGNED_INT, 0);
@@ -2926,6 +3220,14 @@ document.getElementById('debugView').addEventListener('change', e => { P.debugVi
 document.getElementById('btn-sim').addEventListener('click', () => {
   P.simMode = P.simMode ? 0 : 1;
   syncABButton();
+});
+document.getElementById('btn-prism-drop').addEventListener('click', () => {
+  if (P.sprayLabMode) { P.sprayLabMode = false; syncUI(); }
+  P.prismEnabled = true;
+  const pr = window._studioPrism;
+  pr.y = 7.0; pr.vy = -2.5; pr.pVel = 1.4; pr.rVel = -1.1; pr.impact = 0.0;
+  cam = { target: [pr.x, 1.0, pr.z], yaw: 0.72, pitch: 0.32, dist: 14.5 };
+  syncUI();
 });
 document.getElementById('btn-spray-loop').addEventListener('click', () => {
   P.sprayLabMode = !P.sprayLabMode;

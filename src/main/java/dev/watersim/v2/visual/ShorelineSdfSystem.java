@@ -7,6 +7,8 @@ import com.hypixel.hytale.component.Store;
 import com.hypixel.hytale.component.query.Query;
 import com.hypixel.hytale.component.system.tick.EntityTickingSystem;
 import com.hypixel.hytale.math.util.MathUtil;
+import com.hypixel.hytale.protocol.Color;
+import com.hypixel.hytale.server.core.asset.type.environment.config.Environment;
 import com.hypixel.hytale.server.core.asset.type.fluid.Fluid;
 import com.hypixel.hytale.server.core.asset.type.fluidfx.config.FluidFX;
 import com.hypixel.hytale.server.core.entity.entities.Player;
@@ -47,7 +49,11 @@ public final class ShorelineSdfSystem extends EntityTickingSystem<EntityStore> {
     private final Query<EntityStore> query;
 
     private final float[] distGrid = new float[GRID_SIZE * GRID_SIZE];
-    private final byte[] encodedBytes = new byte[12 + GRID_SIZE * GRID_SIZE];
+    private final float[] tintR = new float[GRID_SIZE * GRID_SIZE];
+    private final float[] tintG = new float[GRID_SIZE * GRID_SIZE];
+    private final float[] tintB = new float[GRID_SIZE * GRID_SIZE];
+    private final float[] blurTmp = new float[GRID_SIZE * GRID_SIZE];
+    private final byte[] encodedBytes = new byte[12 + GRID_SIZE * GRID_SIZE * 4];
 
     // Lock-free published snapshot for physics systems (PlayerWaveSwellSystem, BoatWaveBuoyancySystem, etc.)
     private record SdfSnapshot(int originX, int originZ, float[] dists) {}
@@ -150,22 +156,51 @@ public final class ShorelineSdfSystem extends EntityTickingSystem<EntityStore> {
             waveField.setSeaLevelSurfaceY(seaY + 0.875);
         }
 
-        // 1. Classify each (x, z) cell as open water (MAX_SHORE_DIST) or solid land/unloaded shore (0.0)
+        // 1. Classify each (x, z) cell as open water or solid land AND sample per-block Environment WaterTint
+        var envMap = Environment.getAssetMap();
+        int cachedEnvId = Integer.MIN_VALUE;
+        float cachedR = 25.0f, cachedG = 131.0f, cachedB = 217.0f; // Default Zone 1 #1983d9
+
         for (int gz = 0; gz < GRID_SIZE; gz++) {
             int wz = originZ + gz;
             int rowOff = gz * GRID_SIZE;
             for (int gx = 0; gx < GRID_SIZE; gx++) {
                 int wx = originX + gx;
+                int idx = rowOff + gx;
                 if (!reader.hasStorageInMemory(wx, seaY, wz)) {
                     // Assume open water beyond loaded radius so distant horizon swells don't artificially flatten
-                    distGrid[rowOff + gx] = MAX_SHORE_DIST_BLOCKS;
-                } else if (isWaterAt(reader, wx, seaY, wz) && !isWaterAt(reader, wx, seaY + 1, wz)) {
-                    distGrid[rowOff + gx] = MAX_SHORE_DIST_BLOCKS;
-                } else if (isWaterAt(reader, wx, seaY - 1, wz) && !isWaterAt(reader, wx, seaY, wz) && isAirFluidAt(reader, wx, seaY, wz)) {
-                    // Slight 1-block lower water surface still counts as water
-                    distGrid[rowOff + gx] = MAX_SHORE_DIST_BLOCKS;
+                    distGrid[idx] = MAX_SHORE_DIST_BLOCKS;
+                    tintR[idx] = 25.0f;
+                    tintG[idx] = 131.0f;
+                    tintB[idx] = 217.0f;
                 } else {
-                    distGrid[rowOff + gx] = 0.0f;
+                    if (isWaterAt(reader, wx, seaY, wz) && !isWaterAt(reader, wx, seaY + 1, wz)) {
+                        distGrid[idx] = MAX_SHORE_DIST_BLOCKS;
+                    } else if (isWaterAt(reader, wx, seaY - 1, wz) && !isWaterAt(reader, wx, seaY, wz) && isAirFluidAt(reader, wx, seaY, wz)) {
+                        // Slight 1-block lower water surface still counts as water
+                        distGrid[idx] = MAX_SHORE_DIST_BLOCKS;
+                    } else {
+                        distGrid[idx] = 0.0f;
+                    }
+
+                    int envId = reader.getEnvironment(wx, seaY, wz);
+                    if (envId != cachedEnvId) {
+                        cachedEnvId = envId;
+                        Environment env = envMap.getAsset(envId);
+                        Color wt = (env != null) ? env.getWaterTint() : null;
+                        if (wt != null) {
+                            cachedR = wt.red & 0xFF;
+                            cachedG = wt.green & 0xFF;
+                            cachedB = wt.blue & 0xFF;
+                        } else {
+                            cachedR = 25.0f;
+                            cachedG = 131.0f;
+                            cachedB = 217.0f;
+                        }
+                    }
+                    tintR[idx] = cachedR;
+                    tintG[idx] = cachedG;
+                    tintB[idx] = cachedB;
                 }
             }
         }
@@ -173,7 +208,16 @@ public final class ShorelineSdfSystem extends EntityTickingSystem<EntityStore> {
         // 2. Fast 2-pass Chamfer Distance Transform (orthogonal = 1.0, diagonal = 1.4142)
         runChamferDistanceTransform(distGrid, GRID_SIZE);
 
-        // 3. Pack 12-byte little-endian header (originX, originZ, GRID_SIZE) + 65,536-byte R8 map
+        // 2b. Fast 2-iteration separable box blur (radius 8 + radius 6 -> smooth ~16-block Gaussian biome gradient!)
+        separableBoxBlur(tintR, blurTmp, GRID_SIZE, 8);
+        separableBoxBlur(tintR, blurTmp, GRID_SIZE, 6);
+        separableBoxBlur(tintG, blurTmp, GRID_SIZE, 8);
+        separableBoxBlur(tintG, blurTmp, GRID_SIZE, 6);
+        separableBoxBlur(tintB, blurTmp, GRID_SIZE, 8);
+        separableBoxBlur(tintB, blurTmp, GRID_SIZE, 6);
+
+        // 3. Pack 12-byte little-endian header (originX, originZ, GRID_SIZE) + 512x512 RGBA8 map
+        //    R = shore SDF [0..255], G/B/A = smoothly 16-block blended Biome WaterTint RGB [0..255]
         ByteBuffer hdr = ByteBuffer.wrap(encodedBytes, 0, 12).order(ByteOrder.LITTLE_ENDIAN);
         hdr.putInt(originX);
         hdr.putInt(originZ);
@@ -181,8 +225,11 @@ public final class ShorelineSdfSystem extends EntityTickingSystem<EntityStore> {
 
         float invMax = 255.0f / MAX_SHORE_DIST_BLOCKS;
         for (int i = 0; i < GRID_SIZE * GRID_SIZE; i++) {
-            int v = Math.clamp(Math.round(distGrid[i] * invMax), 0, 255);
-            encodedBytes[12 + i] = (byte) v;
+            int o = 12 + i * 4;
+            encodedBytes[o]     = (byte) Math.clamp(Math.round(distGrid[i] * invMax), 0, 255);
+            encodedBytes[o + 1] = (byte) Math.clamp(Math.round(tintR[i]), 0, 255);
+            encodedBytes[o + 2] = (byte) Math.clamp(Math.round(tintG[i]), 0, 255);
+            encodedBytes[o + 3] = (byte) Math.clamp(Math.round(tintB[i]), 0, 255);
         }
 
         // Publish lock-free snapshot for physics buoyancy systems
@@ -191,6 +238,38 @@ public final class ShorelineSdfSystem extends EntityTickingSystem<EntityStore> {
         writeAtomicSdfFile(encodedBytes);
         lastOriginX = originX;
         lastOriginZ = originZ;
+    }
+
+    /** O(1)-per-pixel separable sliding-window box blur (in-place on grid using scratch tmp). */
+    public static void separableBoxBlur(float[] grid, float[] tmp, int size, int radius) {
+        float invWin = 1.0f / (2 * radius + 1);
+        // Horizontal pass: grid -> tmp
+        for (int z = 0; z < size; z++) {
+            int row = z * size;
+            float sum = grid[row] * (radius + 1);
+            for (int k = 1; k <= radius; k++) {
+                sum += grid[row + Math.min(k, size - 1)];
+            }
+            for (int x = 0; x < size; x++) {
+                tmp[row + x] = sum * invWin;
+                int addIdx = Math.min(x + radius + 1, size - 1);
+                int remIdx = Math.max(x - radius, 0);
+                sum += grid[row + addIdx] - grid[row + remIdx];
+            }
+        }
+        // Vertical pass: tmp -> grid
+        for (int x = 0; x < size; x++) {
+            float sum = tmp[x] * (radius + 1);
+            for (int k = 1; k <= radius; k++) {
+                sum += tmp[Math.min(k, size - 1) * size + x];
+            }
+            for (int z = 0; z < size; z++) {
+                grid[z * size + x] = sum * invWin;
+                int addIdx = Math.min(z + radius + 1, size - 1);
+                int remIdx = Math.max(z - radius, 0);
+                sum += tmp[addIdx * size + x] - tmp[remIdx * size + x];
+            }
+        }
     }
 
     public static void runChamferDistanceTransform(float[] grid, int size) {
