@@ -1,6 +1,6 @@
 # Hytale Water Simulation v2 (Proof of Concept)
 
-A *Sea of Thieves*-inspired **3-cascade JONSWAP FFT ocean simulation**, **stylized foam & GPU sea spray renderer**, and **6-DOF buoyant ship physics engine** for Hytale — complete with a drivable multi-voxel **Pirate Sloop**, 6-DOF vanilla boats, coastal shoaling, and biome/weather color blending.
+A **3-cascade JONSWAP FFT ocean simulation**, **stylized foam & GPU sea spray renderer**, and **6-DOF buoyant ship physics engine** for Hytale, complete with a drivable multi-voxel **Pirate Sloop**, 6-DOF vanilla boats, coastal shoaling, and biome/weather color blending.
 
 > **Proof of Concept Status:** This repository is a completed technical proof-of-concept demonstrating physically synchronized ocean waves and floating multi-voxel ships in Hytale.
 
@@ -8,9 +8,11 @@ A *Sea of Thieves*-inspired **3-cascade JONSWAP FFT ocean simulation**, **styliz
 
 ## Showcase
 
-| Open Ocean & Stylized Foam | Drivable Pirate Sloop & Deck Riding |
-| :---: | :---: |
-| ![Open Ocean & Stylized Foam](docs/media/open-ocean.png) | ![Drivable Pirate Sloop & Deck Riding](docs/media/pirate-sloop.png) |
+### Open Ocean & Stylized Foam
+![Open Ocean & Stylized Foam](docs/media/open-ocean.png)
+
+### Drivable Pirate Sloop & Deck Riding
+![Drivable Pirate Sloop & Deck Riding](docs/media/pirate-sloop.png)
 
 ---
 
@@ -36,7 +38,7 @@ A *Sea of Thieves*-inspired **3-cascade JONSWAP FFT ocean simulation**, **styliz
 
 ## Client-Side Requirements Disclaimer
 
-Because Hytale does not currently expose custom server-sent water shaders, tessellation hooks, or raw client WASD input for custom-mounted ships, this proof-of-concept uses a **local Windows OpenGL proxy (`opengl32.dll`)** alongside the Java server plugin:
+Because Hytale does not currently expose custom server-sent water shaders or tessellation hooks, this proof-of-concept uses a **local Windows OpenGL proxy (`opengl32.dll`)** alongside the Java server plugin:
 
 | Component | Pure Server Plugin (`WaterSimulationV2.jar`) | Client Hook (`opengl32.dll` + `ws2_shaders/`) |
 | :--- | :---: | :---: |
@@ -45,49 +47,10 @@ Because Hytale does not currently expose custom server-sent water shaders, tesse
 | Native `[F]` Helm Mount & Rotated Deck Collision | Yes | — |
 | 3-Cascade FFT Vertex Tessellation & Stylized Ocean/Foam Shader | — | **Required** |
 | Depth-Buffered GPU Sea Spray & Hull Cutouts | — | **Required** |
-| Raw `W/A/S/D + Shift` Polling While Mounted on Wave-Riding Ships | — | **Required** (fallback: `/water sail`) |
 
 - **Platform:** Windows x64 (`HytaleClient.exe` OpenGL renderer).
 - **Reversible:** Run `uninstall_mode_d.bat` (or `client_hook/install_client_shaders.ps1 -Uninstall`) at any time to remove `opengl32.dll`, `ws2_shaders/`, the singleplayer JAR, and local IPC files, returning Hytale to 100% vanilla.
 - **Debug Logging:** Silent by default. Set environment variable `WS2_DEBUG=1` before launching Hytale to enable `ws2_hook.log` and patched shader dumps (`last_patched_vs/fs.glsl`).
-
----
-
-## Architecture
-
-```mermaid
-flowchart LR
-    subgraph Server["Hytale Server Plugin (Java 25)"]
-        WF["WaveField<br/>3-Cascade JONSWAP"]
-        SDF["ShorelineSdfSystem<br/>512x512 RGBA8 SDF + Biome Blur"]
-        BP["BoatHullPhysics &<br/>BoatWaveBuoyancySystem"]
-        RB["VoxelRigidBodyPhysics &<br/>FloatingRigidBodySystem"]
-        WF --> BP
-        WF --> RB
-        SDF --> BP
-        SDF --> RB
-    end
-
-    subgraph IPC["Local IPC (%APPDATA%/Hytale)"]
-        F1["ws2_live_state.txt<br/>ws2_shore_sdf.bin"]
-        F2["ws2_boats.txt<br/>ws2_bodies.txt"]
-        F3["ws2_pilot_keys.txt"]
-    end
-
-    subgraph Client["Hytale Client Hook (C++17 opengl32.dll + GLSL)"]
-        FFT["GPU/CPU 3-Cascade FFT<br/>Disp / Grad / Foam"]
-        SH["ws2_ocean_vs.glsl &<br/>ws2_ocean_fs.glsl"]
-        SP["FBO 9 GPU Sea Spray &<br/>Hull Impact Splashes"]
-        FFT --> SH
-        FFT --> SP
-    end
-
-    SDF --> F1 --> Client
-    BP --> F2 --> Client
-    RB --> F2
-    Client --> F3 --> BP
-    F3 --> RB
-```
 
 ---
 
