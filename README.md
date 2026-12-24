@@ -1,6 +1,6 @@
 # Hytale Water Simulation v2 (Proof of Concept)
 
-A *Sea of Thieves*-inspired **3-cascade JONSWAP FFT ocean simulation**, **stylized foam & GPU sea spray renderer**, and **6-DOF buoyant ship physics engine** for Hytale — complete with a drivable multi-voxel **Pirate Sloop**, 6-DOF vanilla boats, coastal shoaling, biome/weather color blending, and an interactive WebGL2 browser tuner (`water_studio.html`).
+A *Sea of Thieves*-inspired **3-cascade JONSWAP FFT ocean simulation**, **stylized foam & GPU sea spray renderer**, and **6-DOF buoyant ship physics engine** for Hytale — complete with a drivable multi-voxel **Pirate Sloop**, 6-DOF vanilla boats, coastal shoaling, and biome/weather color blending.
 
 > **Proof of Concept Status:** This repository is a completed technical proof-of-concept demonstrating physically synchronized ocean waves and floating multi-voxel ships in Hytale.
 
@@ -8,10 +8,9 @@ A *Sea of Thieves*-inspired **3-cascade JONSWAP FFT ocean simulation**, **styliz
 
 ## Showcase
 
-<!-- Add screenshots or GIFs under docs/media/ and link them here -->
-| Open Ocean & Stylized Foam | Drivable Pirate Sloop & Deck Riding | Interactive Water Studio (`water_studio.html`) |
-| :---: | :---: | :---: |
-| *Add screenshot* | *Add screenshot* | *Add screenshot* |
+| Open Ocean & Stylized Foam | Drivable Pirate Sloop & Deck Riding |
+| :---: | :---: |
+| ![Open Ocean & Stylized Foam](docs/media/open-ocean.png) | ![Drivable Pirate Sloop & Deck Riding](docs/media/pirate-sloop.png) |
 
 ---
 
@@ -32,9 +31,6 @@ A *Sea of Thieves*-inspired **3-cascade JONSWAP FFT ocean simulation**, **styliz
 - **6-DOF Vanilla Boat Physics:** Multi-point hull buoyancy, anisotropic keel drag, bow-slam damping, 2nd-order pitch/roll, and wave-riding WASD sailing.
 - **Unified Entity Buoyancy:** Synchronized wave buoyancy for swimming players, items, creatures/NPCs, and arbitrary multi-voxel rigid bodies (`/water prism`, `/water bowl`).
 - **8-Level Sea-State Spectrum (`/water preset`):** Smoothly transitions live from `off` and `glass` through `calm`, `gentle`, `breeze`, `swell`, `moderate`, `choppy`, and `storm`.
-
-### Browser Shader Lab (`water_studio.html`)
-- Standalone zero-dependency WebGL2 ocean, foam, sea-spray, and floating-prism prototyping studio. Open `water_studio.html` directly in any modern browser to tune wave cascades, foam parameters, and spray particles interactively.
 
 ---
 

@@ -22,6 +22,8 @@ debug_dump/
 # Reference & test screenshots / 3D model archives
 *.png
 *.jpg
+!docs/media/*.png
+!docs/media/*.jpg
 *.zip
 
 # IDE
