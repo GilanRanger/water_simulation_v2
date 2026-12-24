@@ -52,7 +52,7 @@ Because Hytale does not currently expose custom server-sent water shaders, tesse
 | Raw `W/A/S/D + Shift` Polling While Mounted on Wave-Riding Ships | — | **Required** (fallback: `/water sail`) |
 
 - **Platform:** Windows x64 (`HytaleClient.exe` OpenGL renderer).
-- **Reversible:** Run `client_hook/install_client_shaders.ps1 -Uninstall` at any time to remove `opengl32.dll` and `ws2_shaders/` and return Hytale to 100% vanilla.
+- **Reversible:** Run `uninstall_mode_d.bat` (or `client_hook/install_client_shaders.ps1 -Uninstall`) at any time to remove `opengl32.dll`, `ws2_shaders/`, the singleplayer JAR, and local IPC files, returning Hytale to 100% vanilla.
 - **Debug Logging:** Silent by default. Set environment variable `WS2_DEBUG=1` before launching Hytale to enable `ws2_hook.log` and patched shader dumps (`last_patched_vs/fs.glsl`).
 
 ---
@@ -136,9 +136,9 @@ install_mode_d.bat
 ```
 This installs `opengl32.dll` + `ws2_shaders/` into your Hytale client directory and copies `WaterSimulationV2.jar` into `%APPDATA%\Hytale\UserData\Mods\`. Enable **WaterSimulationV2** on your singleplayer world (or run `launch_server.bat` for a local dedicated server on `127.0.0.1`).
 
-To uninstall the client hook and revert to vanilla:
-```powershell
-powershell -ExecutionPolicy Bypass -File client_hook\install_client_shaders.ps1 -Uninstall
+To uninstall everything (client hook, singleplayer JAR, and IPC files) and revert to vanilla:
+```bat
+uninstall_mode_d.bat
 ```
 
 ---

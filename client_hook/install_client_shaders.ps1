@@ -32,8 +32,10 @@ $TargetDll = Join-Path $ClientDir "opengl32.dll"
 $TargetShaders = Join-Path $ClientDir "ws2_shaders"
 
 if ($Uninstall) {
+    $TargetLog = Join-Path $ClientDir "ws2_hook.log"
     if (Test-Path $TargetDll) { Remove-Item -Force $TargetDll; Write-Host "[ModeD] Removed $TargetDll" }
     if (Test-Path $TargetShaders) { Remove-Item -Recurse -Force $TargetShaders; Write-Host "[ModeD] Removed $TargetShaders" }
+    if (Test-Path $TargetLog) { Remove-Item -Force $TargetLog; Write-Host "[ModeD] Removed $TargetLog" }
     Write-Host "[ModeD] Uninstalled cleanly. HytaleClient is back to 100% vanilla."
     exit 0
 }
