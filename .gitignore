@@ -19,12 +19,13 @@ run/
 debug_dump/
 *.log
 
-# Reference & test screenshots / 3D model archives
+# Reference & test screenshots / 3D model archives / local shader prototype
 *.png
 *.jpg
 !docs/media/*.png
 !docs/media/*.jpg
 *.zip
+water_studio.html
 
 # IDE
 .idea/
