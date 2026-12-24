@@ -189,13 +189,13 @@ Ws2SurfaceData ws2EvaluateSurface(vec2 worldXZ, float simTime, float mask, float
     float distFade = (1.0 - smoothstep(14.0, 80.0, dist)) * (0.20 + 0.80 * grazingAA);
     float detailScale = clamp(0.45 + 0.35 * uWs2AmpScale, 0.35, 1.05) * 0.58;
 
-    vec3 simDiffN = ws2SimplexOceanNormal(worldXZ, t, distFade, 0.72 * mask * detailScale);
-    vec3 simSpecN = ws2SimplexOceanNormal(worldXZ, t, distFade, 1.05 * mask * detailScale);
+    vec3 simDiffN = (distFade > 0.005) ? ws2SimplexOceanNormal(worldXZ, t, distFade, 0.72 * mask * detailScale) : vec3(0.0, 1.0, 0.0);
+    vec3 simSpecN = (distFade > 0.005) ? ws2SimplexOceanNormal(worldXZ, t, distFade, 1.05 * mask * detailScale) : vec3(0.0, 1.0, 0.0);
 
     Ws2SurfaceData sd;
     sd.macroNormal    = macroN;
-    sd.diffuseNormal  = ws2BlendRNM(macroN, simDiffN);
-    vec3 rawSpecN     = ws2BlendRNM(macroN, simSpecN);
+    sd.diffuseNormal  = (distFade > 0.005) ? ws2BlendRNM(macroN, simDiffN) : macroN;
+    vec3 rawSpecN     = (distFade > 0.005) ? ws2BlendRNM(macroN, simSpecN) : macroN;
     float specFacing  = smoothstep(0.02, 0.22, dot(rawSpecN, viewDir));
     sd.specularNormal = normalize(mix(macroN, rawSpecN, specFacing));
     sd.dispXZ         = (d0.xz * w0 + d1.xz * w1 + d2.xz * w2) * lam;
@@ -208,9 +208,17 @@ Ws2SurfaceData ws2EvaluateSurface(vec2 worldXZ, float simTime, float mask, float
 vec3 ws2BendNormalForSSR(vec3 vanillaBentNormal, vec3 posWS, float isHorizontal) {
     if (isHorizontal < 0.5 || vWs2WaveMask <= 0.001) return vanillaBentNormal;
     float dist = length(posWS);
-    vec3 viewDir = normalize(-posWS);
-    Ws2SurfaceData sd = ws2EvaluateSurface(vWs2WorldXZ, Time, vWs2WaveMask, dist, viewDir);
-    return normalize(mix(vanillaBentNormal, sd.diffuseNormal, 0.80));
+    float macroShoal = pow(smoothstep(0.015625, 1.0, vWs2ShoreNorm), 1.35);
+    float midShoal   = pow(smoothstep(0.011, 0.65, vWs2ShoreNorm), 1.15);
+    float midFade    = 1.0 - smoothstep(140.0, 300.0, dist);
+    float w0 = macroShoal * vWs2WaveMask;
+    float w1 = midFade * midShoal * vWs2WaveMask;
+    vec4 g0 = texture(uWs2FftGrad, vec3(vWs2WorldXZ / 179.0, 0.0));
+    vec4 g1 = texture(uWs2FftGrad, vec3(vWs2WorldXZ / 43.0, 1.0));
+    float Sx = (g0.x * w0 + g1.x * w1) * uWs2AmpScale;
+    float Sz = (g0.y * w0 + g1.y * w1) * uWs2AmpScale;
+    vec3 macroN = normalize(vec3(-Sx, 1.0, -Sz));
+    return normalize(mix(vanillaBentNormal, macroN, 0.80));
 }
 
 // --- Painterly Sea of Thieves Multi-Frequency Foam (Rare SIGGRAPH: High-Freq Crest -> Low-Freq Web Trail) ---
@@ -233,6 +241,14 @@ float ws2WarpedCellWeb(vec2 p, float width) {
     return 1.0 - smoothstep(0.02, width, edge);
 }
 
+// Fast submerged milky wash (2 simplex calls only — zero Voronoi loops!)
+float ws2SubmergedWash(vec2 worldXZ, float t) {
+    vec2 p = worldXZ * 0.50;
+    vec3 w1 = ws2SimplexD(p * 0.28 + vec2(-t * 0.12, t * 0.08));
+    vec3 w2 = ws2SimplexD(p * 0.62 + vec2(t * 0.10, -t * 0.12));
+    return smoothstep(0.18, 0.82, (w1.x * 0.5 + 0.5) * 0.62 + (w2.x * 0.5 + 0.5) * 0.38);
+}
+
 // Studio: foamScale=0.50, webWarp=0.42 -> returns vec3(broadWebTrail, tightCrestFroth, smoothWash)
 vec3 ws2SeaOfThievesFoam(vec2 worldXZ, float t, float distFade) {
     vec2 p = worldXZ * 0.50;
@@ -245,7 +261,7 @@ vec3 ws2SeaOfThievesFoam(vec2 worldXZ, float t, float distFade) {
     vec2 stretched = vec2(dot(p + warp, windDir) * 0.36, dot(p + warp, windPerp) * 0.64);
 
     float webLarge = ws2WarpedCellWeb(stretched + vec2(-t * 0.14, t * 0.05), 0.30);
-    float webMed   = ws2WarpedCellWeb(stretched * 1.65 + vec2(t * 0.10, -t * 0.11), 0.26) * distFade;
+    float webMed   = (distFade > 0.01) ? (ws2WarpedCellWeb(stretched * 1.65 + vec2(t * 0.10, -t * 0.11), 0.26) * distFade) : 0.0;
     float webTight = ws2WarpedCellWeb(stretched * 2.85 + vec2(-t * 0.20, t * 0.14), 0.36) * (0.35 + 0.65 * distFade);
     float tightFroth = clamp(max(webLarge * 0.75, max(webMed * 0.85, webTight * 0.92)), 0.0, 1.0);
 
@@ -353,6 +369,56 @@ bool ws2IsInsideBoatHull(vec3 fragWorldPos) {
     return false;
 }
 
+// Exact 2D box SDF & per-layer Pirate Sloop hull cross-sections matching VoxelRigidBodyPhysics.createSloop() 1:1
+float ws2SdBox2D(vec2 p, vec2 c, vec2 h) {
+    vec2 q = abs(p - c) - h;
+    return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0);
+}
+
+// Layer Y=0 (gy in [-0.5, +0.5]): Weighted V-Keel (Z=-6..+4, 5 wide midship tapering to 3 and 1)
+float ws2SloopLayer0Sd2D(vec2 gxz) {
+    float b0 = ws2SdBox2D(gxz, vec2(0.0, -1.0), vec2(0.5, 5.5));
+    float b1 = ws2SdBox2D(gxz, vec2(0.0, -1.0), vec2(1.5, 4.5));
+    float b2 = ws2SdBox2D(gxz, vec2(0.0, -0.5), vec2(2.5, 3.0));
+    return min(b0, min(b1, b2));
+}
+
+// Layer Y=1 (gy in [+0.5, +1.5]): Lower Hull Chine (Z=-7..+5, 5 wide midship tapering to 3 fore/aft)
+float ws2SloopLayer1Sd2D(vec2 gxz) {
+    float b1 = ws2SdBox2D(gxz, vec2(0.0, -1.0), vec2(1.5, 6.5));
+    float b2 = ws2SdBox2D(gxz, vec2(0.0, -1.0), vec2(2.5, 5.5));
+    return min(b1, b2);
+}
+
+// Layer Y=2 & Y=3 (gy in [+1.5, +3.5]): Flared Main Hull & V-Bow (Z=-8..+6, 7 wide midship, tapered bow & stern)
+float ws2SloopLayer2Sd2D(vec2 gxz) {
+    float b0 = ws2SdBox2D(gxz, vec2(0.0, -1.0), vec2(0.5, 7.5));
+    float b1 = ws2SdBox2D(gxz, vec2(0.0, -1.5), vec2(1.5, 7.0));
+    float b2 = ws2SdBox2D(gxz, vec2(0.0, -2.0), vec2(2.5, 6.5));
+    float b3 = ws2SdBox2D(gxz, vec2(0.0, -1.5), vec2(3.5, 5.0));
+    return min(min(b0, b1), min(b2, b3));
+}
+
+// Extruded 3D hull slab SDF with steepened out-of-layer vertical falloff so waterline foam hugs ONLY the submerged hull!
+float ws2SloopSlabFoamSd(float sd2D, float gy, float yMin, float yMax) {
+    float dy = max(yMin - gy, gy - yMax);
+    float dyW = (dy > 0.0) ? (dy * 2.6) : dy;
+    return length(max(vec2(sd2D, dyW), vec2(0.0))) + min(max(sd2D, dyW), 0.0);
+}
+
+// Depth-dependent 3D Pirate Sloop hull SDF (localP = (lx, ly, bowZ)) -> expands/contracts dynamically as hull sinks/rises!
+float ws2SloopHullFoamSDF(vec3 localP) {
+    vec2 gxz = vec2(localP.x, localP.z - 1.0);
+    float gy = localP.y + 1.5;
+
+    float d0 = ws2SloopSlabFoamSd(ws2SloopLayer0Sd2D(gxz), gy, -0.5, 0.5);
+    float d1 = ws2SloopSlabFoamSd(ws2SloopLayer1Sd2D(gxz), gy,  0.5, 1.5);
+    float l2 = ws2SloopLayer2Sd2D(gxz);
+    float d2 = ws2SloopSlabFoamSd(l2, gy, 1.5, 3.0);
+    float d3 = (gxz.y <= -3.5 || gxz.y >= 3.5) ? ws2SloopSlabFoamSd(l2, gy, 3.0, 3.5) : 99.0;
+    return min(min(d0, d1), min(d2, d3));
+}
+
 // Dynamic contact foam collar + windward wave-slap pile-up + radiating bucking/impact ripples around physics objects!
 float ws2ComputeBodyInteractionFoam(vec3 fragWorldPos, float t) {
     int cnt = min(uWs2BodyCount, 8);
@@ -384,8 +450,14 @@ float ws2ComputeBodyInteractionFoam(vec3 fragWorldPos, float t) {
         vec3 up    = vec3(-sr * cy + cr * sp * sy, cr * cp,  sr * sy + cr * sp * cy);
 
         vec3 localP = vec3(dot(d, right), dot(d, up), dot(d, fwd));
-        vec3 q = abs(localP) - halfExt;
-        float sdBox = length(max(q, vec3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
+        float sdBox;
+        if (hv.w > 1.5) {
+            // Mode 2 (Pirate Sloop): exact depth-dependent 3D stepped hull SDF matching keel, lower chine, and flared V-bow!
+            sdBox = ws2SloopHullFoamSDF(vec3(localP.x, localP.y, -localP.z));
+        } else {
+            vec3 q = abs(localP) - halfExt;
+            sdBox = length(max(q, vec3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
+        }
 
         if (sdBox < 2.6) {
             float n1 = ws2SimplexD(fragWorldPos.xz * 1.15 + vec2(-t * 0.65, t * 0.42)).x;
@@ -412,7 +484,7 @@ float ws2ComputeBodyInteractionFoam(vec3 fragWorldPos, float t) {
     return maxFoam;
 }
 
-// Interior water cutout for hollow floating ship hulls (e.g. 5x3x7 wooden bowl) — boundary sits inside wall planks!
+// Interior water cutout for hollow floating ship hulls (bowl & Pirate Sloop) — boundary sits strictly inside wall planks!
 bool ws2IsInsideHollowBody(vec3 fragWorldPos) {
     int cnt = min(uWs2BodyCount, 8);
     for (int i = 0; i < cnt; i++) {
@@ -422,7 +494,7 @@ bool ws2IsInsideHollowBody(vec3 fragWorldPos) {
         vec4 rh = uWs2BodyRotHalfX[i];
         vec3 halfExt = vec3(rh.z, hv.x, hv.y);
         vec3 d = fragWorldPos - py.xyz;
-        float maxR = length(halfExt) + 0.5;
+        float maxR = length(halfExt) + 1.5;
         if (dot(d, d) > maxR * maxR) continue;
 
         float sy = sin(py.w), cy = cos(py.w);
@@ -437,17 +509,24 @@ bool ws2IsInsideHollowBody(vec3 fragWorldPos) {
         float ly = dot(d, up);
         float lz = dot(d, fwd);
 
-        // Mode 1 = rectangular hollow bowl; Mode 2 = tapered V-bow Pirate Sloop (Z=-8..+6 -> halfZ=7.0)!
+        // Mode 1 = rectangular hollow bowl; Mode 2 = exact per-layer Pirate Sloop hull cutout (zero gaps at any draft!)
         if (hv.w > 1.5) {
-            float bowZ = -lz; // In Hytale YXZ rotation, local +Z maps to (sin(yaw), 0, cos(yaw)) = -fwd!
-            if (bowZ >= -6.6 && bowZ <= 6.6 && ly >= -halfExt.y + 0.30 && ly <= halfExt.y + 0.45) {
-                float allowedW = halfExt.x - 0.35;
-                if (bowZ > 3.6) {
-                    allowedW = mix(halfExt.x - 0.35, 0.30, clamp((bowZ - 3.6) / 3.0, 0.0, 1.0));
-                } else if (bowZ < -5.2) {
-                    allowedW = halfExt.x - 1.15;
+            vec2 gxz = vec2(lx, -lz - 1.0); // In Hytale YXZ rotation, local +Z = -fwd -> gridZ = bowZ - 1.0
+            float gy = ly + 1.5;
+            if (gy >= -0.35 && gy <= 3.35) {
+                float sd2D;
+                if (gy < 0.50) {
+                    sd2D = ws2SloopLayer0Sd2D(gxz);
+                } else if (gy < 1.50) {
+                    sd2D = ws2SloopLayer1Sd2D(gxz);
+                } else if (gy < 3.00) {
+                    sd2D = ws2SloopLayer2Sd2D(gxz);
+                } else {
+                    // Above Y=3.0 half-slab midship gunwales: only cut out inside stern quarterdeck & bow bulwarks
+                    sd2D = (gxz.y <= -3.3 || gxz.y >= 3.3) ? ws2SloopLayer2Sd2D(gxz) : 1.0;
                 }
-                if (abs(lx) <= allowedW) return true;
+                // Inset 0.18m inside outer hull wall face (1.0m thick walls -> 0.82m past inner face, zero gap outside!)
+                if (sd2D <= -0.18) return true;
             }
         } else {
             // Sits inside the 1-block-thick wooden walls & floor (halfExt - 0.35 -> zero water inside, zero gap outside!)
@@ -560,19 +639,23 @@ vec3 ws2ApplySeaOfThievesWater(
     vec3 sssColor = mix(sssEmerald, sssMint, smoothstep(0.15, 0.95, combinedCrest)) * mix(vec3(1.0), weatherTint, 0.45);
     col += sssColor * sssIntensity * 0.85;
 
-    // Particle-stretched foam coordinates + Parallax Submerged Wash (biome & weather adapted!)
+    // Sea-state foam scaling: OFF (0.0) = disabled; GLASS (0.15) = zero ocean foam + gentle shore foam;
+    // CALM (0.32) = sparse ocean foam; GENTLE (0.52) & BREEZE (0.75) = lively; MODERATE+ = full
+    float oceanFoamScale = smoothstep(0.20, 0.38, uWs2AmpScale) * (0.42 + 0.58 * smoothstep(0.28, 0.92, uWs2AmpScale));
+    float shoreFoamScale = smoothstep(0.02, 0.32, uWs2AmpScale);
+
+    // Particle-stretched foam coordinates + Parallax Submerged Wash (only evaluated where foam is active!)
     float foamDistAA = 1.0 - smoothstep(35.0, 120.0, dist);
     vec2 foamXZ = vWs2WorldXZ - sd.dispXZ * 0.48;
-    vec3 foamData = ws2SeaOfThievesFoam(foamXZ, Time, foamDistAA);
-    float webStrands = foamData.x;
-    float tightFroth = foamData.y;
-    float frothBody  = foamData.z;
 
-    vec2 parallaxOff = (viewDir.xz / max(viewDir.y + 0.40, 0.40)) * 0.35;
-    vec3 subData = ws2SeaOfThievesFoam(foamXZ - parallaxOff, Time * 0.85, foamDistAA);
-    float subVeilMask = clamp(smoothstep(0.06, 0.65, sd.persistFoam) * (0.40 + 0.60 * subData.z), 0.0, 1.0) * vWs2WaveMask;
-    vec3 subBubbleCol = mix(sssEmerald, mix(shallowAqua * 1.4, vec3(0.75, 0.92, 0.92), 0.35), 0.65) * moodTint * lightMask;
-    col = mix(col, subBubbleCol, subVeilMask * 0.58 * 0.85);
+    float scaledPersist = sd.persistFoam * oceanFoamScale;
+    if (scaledPersist > 0.06 && vWs2WaveMask > 0.001) {
+        vec2 parallaxOff = (viewDir.xz / max(viewDir.y + 0.40, 0.40)) * 0.35;
+        float subWash = ws2SubmergedWash(foamXZ - parallaxOff, Time * 0.85);
+        float subVeilMask = clamp(smoothstep(0.06, 0.65, scaledPersist) * (0.40 + 0.60 * subWash), 0.0, 1.0) * vWs2WaveMask;
+        vec3 subBubbleCol = mix(sssEmerald, mix(shallowAqua * 1.4, vec3(0.75, 0.92, 0.92), 0.35), 0.65) * moodTint * lightMask;
+        col = mix(col, subBubbleCol, subVeilMask * 0.58 * 0.85);
+    }
 
     // 4. Live Weather Sky, Cloud & Solar Disc Reflections (suppressed where matte painted foam sits!)
     float NdotV = max(dot(specN, viewDir), 0.12);
@@ -614,60 +697,75 @@ vec3 ws2ApplySeaOfThievesWater(
 
     // 6. Unified Sea of Thieves Multi-Frequency Persistent Foam + Whitecaps
     // Studio: whitecapAmt=0.90, whitecapThresh=0.24, crestFoamAmt=1.35, foamErosion=0.24, foamThickness=2.35
-    float peakSteep = smoothstep(0.985, 0.78, sd.macroNormal.y);
+    float ampT = clamp(uWs2AmpScale / 1.15, 0.0, 1.0);
+    float peakSteep = smoothstep(mix(0.996, 0.985, ampT), mix(0.91, 0.78, ampT), sd.macroNormal.y);
     float crestBoost = smoothstep(0.10, 0.68, combinedCrest)
                      * (0.40 + 0.75 * peakSteep)
                      * smoothstep(0.05, 0.25, sdfDistBlocks / 12.0);
-    float whitecapEnergy = clamp((sd.freshBreak * 0.65 + crestBoost * 0.55) * 0.90, 0.0, 1.35)
-                         * (0.35 + 0.65 * smoothstep(0.02, 0.35, sd.persistFoam + sd.freshBreak))
+    float scaledFresh = sd.freshBreak * oceanFoamScale;
+    float whitecapEnergy = clamp((scaledFresh * 0.65 + crestBoost * 0.55 * oceanFoamScale) * 0.90, 0.0, 1.35)
+                         * (0.35 + 0.65 * smoothstep(0.02, 0.35, scaledPersist + scaledFresh))
                          * vWs2WaveMask;
 
-    float hiFreqMix = smoothstep(0.15, 0.78, whitecapEnergy);
-    float laceHeight = mix(
-        clamp(webStrands * 0.85 + frothBody * 0.20, 0.0, 1.0),
-        clamp(tightFroth * 0.82 + frothBody * 0.32, 0.0, 1.0),
-        hiFreqMix
-    );
+    float foamField = clamp(max(scaledPersist * 1.35, whitecapEnergy * 0.88), 0.0, 1.35) * vWs2WaveMask;
+    float crestFoam = 0.0;
+    float crestCap  = 0.0;
+    if (foamField > 0.05) {
+        vec3 foamData = ws2SeaOfThievesFoam(foamXZ, Time, foamDistAA);
+        float webStrands = foamData.x;
+        float tightFroth = foamData.y;
+        float frothBody  = foamData.z;
 
-    float foamField = clamp(max(sd.persistFoam * 1.35, whitecapEnergy * 0.88), 0.0, 1.35) * vWs2WaveMask;
-    float softEdge = 0.24 + (1.0 - foamDistAA) * 0.16;
-    float erodeThresh = clamp(0.96 - foamField * 0.90, 0.08, 0.96);
+        float hiFreqMix = smoothstep(0.15, 0.78, whitecapEnergy);
+        float laceHeight = mix(
+            clamp(webStrands * 0.85 + frothBody * 0.20, 0.0, 1.0),
+            clamp(tightFroth * 0.82 + frothBody * 0.32, 0.0, 1.0),
+            hiFreqMix
+        );
 
-    float crestFoam = smoothstep(erodeThresh - softEdge, erodeThresh + softEdge, laceHeight) * smoothstep(0.05, 0.22, foamField);
-    float crestCap = clamp(crestFoam * smoothstep(0.22, 0.80, whitecapEnergy) * (0.45 + 0.55 * tightFroth), 0.0, 1.0);
+        float softEdge = 0.24 + (1.0 - foamDistAA) * 0.16;
+        float erodeThresh = clamp(0.96 - foamField * 0.90, 0.08, 0.96);
 
-    // Smooth coastline-hugging surf ribbons (pure painted ribbons following the beach contour, no web noise!)
-    float shoreWarp = ws2SimplexD(vWs2WorldXZ * 0.28 + vec2(Time * 0.12, -Time * 0.09)).x * 0.42;
-    float warpedSdfDist = max(0.0, sdfDistBlocks + shoreWarp);
-
-    float sdfProx = clamp(1.0 - warpedSdfDist / 5.5, 0.0, 1.0);
-    float surfLine = smoothstep(0.56, 0.90, 0.5 + 0.5 * sin(warpedSdfDist * 2.8 - Time * 2.2));
-    float sdfBeachFoam = surfLine * sdfProx * 0.92;
-
-    // 4-tap radial terrain cliff foam (gated by terrain SDF & silhouetteSafe -> zero boat edge artifacts!)
-    float terrainCliffGate = (1.0 - smoothstep(1.5, 4.5, sdfDistBlocks)) * silhouetteSafe;
-    float cliffSlapFoam = 0.0;
-    if (terrainCliffGate > 0.01) {
-        vec2 tapStep = InvViewportSize * 3.0;
-        float dL = fragPosVSZ + texture(lowResDepthTex, clamp(screenUV + vec2(-tapStep.x, 0.0), 0.001, 0.999)).r * FarClipPlane;
-        float dR = fragPosVSZ + texture(lowResDepthTex, clamp(screenUV + vec2( tapStep.x, 0.0), 0.001, 0.999)).r * FarClipPlane;
-        float dU = fragPosVSZ + texture(lowResDepthTex, clamp(screenUV + vec2(0.0,  tapStep.y), 0.001, 0.999)).r * FarClipPlane;
-        float dD = fragPosVSZ + texture(lowResDepthTex, clamp(screenUV + vec2(0.0, -tapStep.y), 0.001, 0.999)).r * FarClipPlane;
-        float vL = (dL > 0.02) ? dL : 99.0;
-        float vR = (dR > 0.02) ? dR : 99.0;
-        float vU = (dU > 0.02) ? dU : 99.0;
-        float vD = (dD > 0.02) ? dD : 99.0;
-        float minNeighborDepth = min(min(vL, vR), min(vU, vD));
-        float cliffProx = clamp(1.0 - minNeighborDepth / 0.55, 0.0, 1.0);
-        cliffSlapFoam = smoothstep(0.32, 0.76, cliffProx) * 0.72 * terrainCliffGate;
+        crestFoam = smoothstep(erodeThresh - softEdge, erodeThresh + softEdge, laceHeight) * smoothstep(0.05, 0.22, foamField);
+        crestCap  = clamp(crestFoam * smoothstep(0.22, 0.80, whitecapEnergy) * (0.45 + 0.55 * tightFroth), 0.0, 1.0);
     }
 
-    // Smooth contact foam hugging terrain shorelines (suppressed on boat silhouettes via coastalShallow * edgeAntiAlias)
-    float shoreProx = clamp(1.0 - depth / 0.55, 0.0, 1.0);
-    float edgeAntiAlias = smoothstep(0.01, 0.09, depth) * silhouetteSafe;
-    float contactFoam = smoothstep(0.24, 0.72, shoreProx) * shoreProx * 0.88 * coastalShallow * edgeAntiAlias;
+    // Smooth coastline-hugging surf ribbons (pure painted ribbons following the beach contour, no web noise!)
+    float sdfBeachFoam = 0.0;
+    float cliffSlapFoam = 0.0;
+    float contactFoam = 0.0;
+    if (shoreFoamScale > 0.005) {
+        float shoreWarp = ws2SimplexD(vWs2WorldXZ * 0.28 + vec2(Time * 0.12, -Time * 0.09)).x * 0.42;
+        float warpedSdfDist = max(0.0, sdfDistBlocks + shoreWarp);
 
-    float bodyFoam = (uWs2BodyCount > 0) ? ws2ComputeBodyInteractionFoam(posWS + CameraPosition, Time) : 0.0;
+        float sdfProx = clamp(1.0 - warpedSdfDist / 5.5, 0.0, 1.0);
+        float surfLine = smoothstep(0.56, 0.90, 0.5 + 0.5 * sin(warpedSdfDist * 2.8 - Time * 2.2));
+        sdfBeachFoam = surfLine * sdfProx * 0.92 * shoreFoamScale;
+
+        // 4-tap radial terrain cliff foam (gated by terrain SDF & silhouetteSafe -> zero boat edge artifacts!)
+        float terrainCliffGate = (1.0 - smoothstep(1.5, 4.5, sdfDistBlocks)) * silhouetteSafe;
+        if (terrainCliffGate > 0.01) {
+            vec2 tapStep = InvViewportSize * 3.0;
+            float dL = fragPosVSZ + texture(lowResDepthTex, clamp(screenUV + vec2(-tapStep.x, 0.0), 0.001, 0.999)).r * FarClipPlane;
+            float dR = fragPosVSZ + texture(lowResDepthTex, clamp(screenUV + vec2( tapStep.x, 0.0), 0.001, 0.999)).r * FarClipPlane;
+            float dU = fragPosVSZ + texture(lowResDepthTex, clamp(screenUV + vec2(0.0,  tapStep.y), 0.001, 0.999)).r * FarClipPlane;
+            float dD = fragPosVSZ + texture(lowResDepthTex, clamp(screenUV + vec2(0.0, -tapStep.y), 0.001, 0.999)).r * FarClipPlane;
+            float vL = (dL > 0.02) ? dL : 99.0;
+            float vR = (dR > 0.02) ? dR : 99.0;
+            float vU = (dU > 0.02) ? dU : 99.0;
+            float vD = (dD > 0.02) ? dD : 99.0;
+            float minNeighborDepth = min(min(vL, vR), min(vU, vD));
+            float cliffProx = clamp(1.0 - minNeighborDepth / 0.55, 0.0, 1.0);
+            cliffSlapFoam = smoothstep(0.32, 0.76, cliffProx) * 0.72 * terrainCliffGate * shoreFoamScale;
+        }
+
+        // Smooth contact foam hugging terrain shorelines (suppressed on boat silhouettes via coastalShallow * edgeAntiAlias)
+        float shoreProx = clamp(1.0 - depth / 0.55, 0.0, 1.0);
+        float edgeAntiAlias = smoothstep(0.01, 0.09, depth) * silhouetteSafe;
+        contactFoam = smoothstep(0.24, 0.72, shoreProx) * shoreProx * 0.88 * coastalShallow * edgeAntiAlias * shoreFoamScale;
+    }
+
+    float bodyFoam = (uWs2BodyCount > 0 && shoreFoamScale > 0.005) ? (ws2ComputeBodyInteractionFoam(posWS + CameraPosition, Time) * shoreFoamScale) : 0.0;
     float combinedShoreFoam = clamp(max(max(sdfBeachFoam, cliffSlapFoam), max(contactFoam, bodyFoam)), 0.0, 0.95);
     float totalFoam = clamp(max(crestFoam, combinedShoreFoam), 0.0, 0.96);
 

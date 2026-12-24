@@ -21,9 +21,7 @@ import dev.watersim.v2.physics.EntityWaveBuoyancySystem;
 import dev.watersim.v2.physics.FloatingRigidBodySystem;
 import dev.watersim.v2.physics.ItemWaveBuoyancySystem;
 import dev.watersim.v2.physics.PlayerWaveSwellSystem;
-import dev.watersim.v2.state.PlayerWaterModeRegistry;
 import dev.watersim.v2.visual.ShorelineSdfSystem;
-import dev.watersim.v2.visual.WaveCrestSpraySystem;
 import dev.watersim.v2.wave.SeaState;
 import dev.watersim.v2.wave.WaveField;
 
@@ -31,17 +29,13 @@ import javax.annotation.Nonnull;
 import java.util.logging.Level;
 
 /**
- * WaterSimulationV2 — Dual-Mode (C + D) Sea of Thieves-inspired ocean wave simulation for Hytale.
- *
- * Phase 1: Shared deterministic 6-octave Gerstner WaveField + 30 TPS multi-point buoyancy ECS
- *          (Items, Idle/Server Boats, Swimming Players) + /water command suite.
+ * WaterSimulationV2 — Sea of Thieves-inspired ocean wave simulation & 6-DOF ship physics for Hytale.
  */
 public final class WaterSimulationV2Plugin extends JavaPlugin {
 
     private static final HytaleLogger LOGGER = HytaleLogger.forEnclosingClass();
 
     private final WaveField waveField = new WaveField(SeaState.MODERATE);
-    private final PlayerWaterModeRegistry modeRegistry = new PlayerWaterModeRegistry();
 
     public WaterSimulationV2Plugin(@Nonnull JavaPluginInit init) {
         super(init);
@@ -50,11 +44,6 @@ public final class WaterSimulationV2Plugin extends JavaPlugin {
     @Nonnull
     public WaveField getWaveField() {
         return waveField;
-    }
-
-    @Nonnull
-    public PlayerWaterModeRegistry getModeRegistry() {
-        return modeRegistry;
     }
 
     @Override
@@ -136,27 +125,18 @@ public final class WaterSimulationV2Plugin extends JavaPlugin {
             (mountPlugin != null) ? mountPlugin.getBoatComponentComponentType() : null
         ));
 
-        // 5. Phase-locked breaking-crest sea spray particles (Path A custom .particlesystem)
-        WaveCrestSpraySystem spraySystem = new WaveCrestSpraySystem(
-            waveField,
-            shorelineSdf,
-            modeRegistry,
-            Player.getComponentType(),
-            TransformComponent.getComponentType(),
-            PlayerRef.getComponentType()
-        );
-        entityStoreRegistry.registerSystem(spraySystem);
-
-        // 5b. Multi-voxel 6-DOF floating rigid-body physics objects (e.g. 4x3x3 wooden prism via /water prism)
+        // 5. Multi-voxel 6-DOF floating rigid-body physics objects (prism, bowl, drivable Pirate Sloop)
         FloatingRigidBodySystem rigidBodySystem = new FloatingRigidBodySystem(
             waveField,
             shorelineSdf,
-            TransformComponent.getComponentType()
+            TransformComponent.getComponentType(),
+            (mountPlugin != null) ? mountPlugin.getMountedComponentType() : null,
+            (mountPlugin != null) ? mountPlugin.getMountedByComponentType() : null
         );
         entityStoreRegistry.registerSystem(rigidBodySystem);
 
-        // 6. Register /water command suite (including /water sail & /water prism)
-        getCommandRegistry().registerCommand(new WaterCommand(waveField, modeRegistry, spraySystem, boatBuoyancySystem, rigidBodySystem));
+        // 6. Register /water command suite
+        getCommandRegistry().registerCommand(new WaterCommand(waveField, boatBuoyancySystem, rigidBodySystem));
 
         LOGGER.at(Level.INFO).log(
             "[WaterSimV2] Initialized Mode D Server Sync (SeaState=%s, maxAmp=%.2fm). Use /water status|preset|mode|fx.",

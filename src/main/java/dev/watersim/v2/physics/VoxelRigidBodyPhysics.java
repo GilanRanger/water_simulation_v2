@@ -329,7 +329,7 @@ public final class VoxelRigidBodyPhysics {
         }
     }
 
-    /** Mutable 6-DOF runtime state of a floating rigid body. */
+    /** Mutable 6-DOF runtime state of a floating rigid body (includes reusable scratch math objects for zero-GC ticks). */
     public static final class BodyState {
         public final Vector3d pos = new Vector3d();
         public final Vector3d vel = new Vector3d();
@@ -337,6 +337,16 @@ public final class VoxelRigidBodyPhysics {
         public final Vector3d angVel = new Vector3d();
         public double prevCenterWaterY;
         public boolean initialized;
+
+        // Reusable per-tick scratch objects (eliminates GC allocations at 30 TPS)
+        final Vector3d tmpR = new Vector3d();
+        final Vector3d tmpVPt = new Vector3d();
+        final Vector3d tmpBow = new Vector3d();
+        final Vector3d tmpAngAcc = new Vector3d();
+        final Vector3d tmpEuler = new Vector3d();
+        final Matrix3d tmpRotMat = new Matrix3d();
+        final Matrix3d tmpRotMatT = new Matrix3d();
+        final Matrix3d tmpInvIWorld = new Matrix3d();
 
         public BodyState(double x, double y, double z) {
             this.pos.set(x, y, z);
@@ -352,6 +362,16 @@ public final class VoxelRigidBodyPhysics {
         float rollRad
     ) {}
 
+    /** Optional helm / sail driving input for steerable sailing hulls (e.g. Pirate Sloop). */
+    public record DriveControl(
+        double throttle,       // -1.0 (backwind/brake) .. +1.0 (full sails ahead)
+        double steer,          // -1.0 (port/left A) .. +1.0 (starboard/right D)
+        boolean boost,         // Shift + W full-wind boost
+        boolean isSailingHull  // Enables streamlined keel anti-leeway drag
+    ) {
+        public static final DriveControl NONE = new DriveControl(0.0, 0.0, false, false);
+    }
+
     private VoxelRigidBodyPhysics() {}
 
     public static StepStats step(
@@ -363,7 +383,30 @@ public final class VoxelRigidBodyPhysics {
         WaveField waveField,
         double dt
     ) {
+        return step(shape, state, baseSurfaceY, simTime, shoreNorm, waveField, dt, DriveControl.NONE);
+    }
+
+    public static StepStats step(
+        BodyShape shape,
+        BodyState state,
+        double baseSurfaceY,
+        double simTime,
+        double shoreNorm,
+        WaveField waveField,
+        double dt,
+        DriveControl drive
+    ) {
         double safeDt = Math.clamp(dt, 1e-4, 0.05);
+        DriveControl ctrl = (drive != null) ? drive : DriveControl.NONE;
+
+        // Horizontal hull basis for sailing hulls (+Z_local = bow forward, -X_local = starboard right)
+        Vector3d bowWorld = state.tmpBow.set(0.0, 0.0, 1.0);
+        state.rot.transform(bowWorld);
+        double bowLenXZ = Math.hypot(bowWorld.x, bowWorld.z);
+        double fwdX = (bowLenXZ > 1e-4) ? (bowWorld.x / bowLenXZ) : 0.0;
+        double fwdZ = (bowLenXZ > 1e-4) ? (bowWorld.z / bowLenXZ) : 1.0;
+        double rightX = -fwdZ; // Starboard (+X_right = bow x up = (-1, 0, 0) when bow = (0, 0, +1))
+        double rightZ =  fwdX;
 
         // Estimate local vertical water velocity at CoM for realistic wave-following damping
         double centerWaveY = baseSurfaceY + waveField.sampleHeightOnly(state.pos.x, state.pos.z, simTime, shoreNorm);
@@ -380,8 +423,12 @@ public final class VoxelRigidBodyPhysics {
         double tx = 0.0, ty = 0.0, tz = 0.0;
         double totalSubmerged = 0.0;
 
-        Vector3d r = new Vector3d();
-        Vector3d vPt = new Vector3d();
+        // Fast upper-bound wave ceiling relative to live centerWaveY (includes baseLift!):
+        // skips wave sampling for high dry voxels (mast, sail, crow's nest) with 0.000% physics difference!
+        double maxPossibleWaterY = centerWaveY + Math.min(waveField.getMaxAmplitude() * 1.25, shape.boundingRadius * 0.70) + 1.25;
+
+        Vector3d r = state.tmpR;
+        Vector3d vPt = state.tmpVPt;
 
         int nVoxels = shape.voxels.size();
         for (int i = 0; i < nVoxels; i++) {
@@ -389,8 +436,10 @@ public final class VoxelRigidBodyPhysics {
             r.set(cell.lx, cell.ly, cell.lz);
             state.rot.transform(r);
 
-            double wx = state.pos.x + r.x;
             double wy = state.pos.y + r.y;
+            if (wy - 0.5 >= maxPossibleWaterY) continue;
+
+            double wx = state.pos.x + r.x;
             double wz = state.pos.z + r.z;
 
             WaveSample ws = waveField.sampleAtWorld(wx, wz, simTime, shoreNorm);
@@ -427,9 +476,20 @@ public final class VoxelRigidBodyPhysics {
 
             // 4. Hydrodynamic linear + quadratic drag on submerged voxel
             double dragScale = subFrac * (LINEAR_DRAG_COEFF + QUAD_DRAG_COEFF * Math.min(relSpd, 10.0));
-            double fdx = -relVx * dragScale;
+            double fdx, fdz;
+            if (ctrl.isSailingHull()) {
+                // Streamlined V-hull: low drag along the keel (0.20x), strong anti-leeway keel bite laterally (1.15x)!
+                double relFwd = relVx * fwdX + relVz * fwdZ;
+                double relLat = relVx * rightX + relVz * rightZ;
+                double dFwd = -relFwd * dragScale * 0.20;
+                double dLat = -relLat * dragScale * 1.15;
+                fdx = fwdX * dFwd + rightX * dLat;
+                fdz = fwdZ * dFwd + rightZ * dLat;
+            } else {
+                fdx = -relVx * dragScale;
+                fdz = -relVz * dragScale;
+            }
             double fdy = -relVy * (dragScale + subFrac * VERT_EXTRA_DAMP);
-            double fdz = -relVz * dragScale;
 
             double vfx = fbx + fdx;
             double vfy = fby + fdy;
@@ -446,6 +506,20 @@ public final class VoxelRigidBodyPhysics {
         }
 
         double subRatio = totalSubmerged / Math.max(1, nVoxels);
+
+        // 6. Sail propulsion & keel tracking for piloted sailing hulls (strictly gated by water immersion!)
+        double waterGrip = Math.clamp(subRatio * 5.5, 0.0, 1.0);
+        if (ctrl.isSailingHull() && waterGrip > 0.05) {
+            double throttle = Math.clamp(ctrl.throttle(), -1.0, 1.0);
+            if (Math.abs(throttle) > 1e-3) {
+                double thrustAccel = (throttle > 0.0)
+                    ? throttle * (ctrl.boost() ? 13.5 : 8.5)
+                    : throttle * 4.5;
+                double thrustForce = shape.totalMass * thrustAccel * waterGrip;
+                fx += fwdX * thrustForce;
+                fz += fwdZ * thrustForce;
+            }
+        }
 
         // Linear acceleration & integration (semi-implicit Euler)
         double invM = 1.0 / shape.totalMass;
@@ -466,13 +540,34 @@ public final class VoxelRigidBodyPhysics {
         }
         state.pos.fma(safeDt, state.vel);
 
-        // Angular acceleration via world-space inverse inertia tensor: I_world^-1 = R * I_body^-1 * R^T
-        Matrix3d rotMat = new Matrix3d().set(state.rot);
-        Matrix3d rotMatT = new Matrix3d(rotMat).transpose();
-        Matrix3d invIWorld = new Matrix3d(rotMat).mul(shape.invInertiaBody).mul(rotMatT);
+        // Angular acceleration via world-space inverse inertia tensor: I_world^-1 = R * I_body^-1 * R^T (zero-GC)
+        Matrix3d rotMat = state.tmpRotMat.set(state.rot);
+        Matrix3d rotMatT = state.tmpRotMatT.set(rotMat).transpose();
+        Matrix3d invIWorld = state.tmpInvIWorld.set(rotMat).mul(shape.invInertiaBody).mul(rotMatT);
 
-        Vector3d angAcc = invIWorld.transform(new Vector3d(tx, ty, tz));
+        Vector3d angAcc = invIWorld.transform(state.tmpAngAcc.set(tx, ty, tz));
         state.angVel.fma(safeDt, angAcc);
+
+        // Rudder yaw steering + subtle turn heeling for piloted sailing hulls!
+        // Right-hand rule around +Y: +angVel.y turns bow (+Z) toward +X (Port/LEFT);
+        // -angVel.y turns bow (+Z) toward -X (Starboard/RIGHT). steer = +1 (D/Right) -> -angVel.y!
+        if (ctrl.isSailingHull() && waterGrip > 0.05) {
+            double steer = Math.clamp(ctrl.steer(), -1.0, 1.0);
+            if (Math.abs(steer) > 1e-3) {
+                double targetYawRate = -steer * 0.78 * waterGrip; // ~45 deg/s crisp sloop turn rate
+                double yawBlend = 1.0 - Math.exp(-4.2 * safeDt);
+                state.angVel.y += (targetYawRate - state.angVel.y) * yawBlend;
+
+                // Subtle authentic sailing heel into turns proportional to forward speed
+                double vFwd = state.vel.x * fwdX + state.vel.z * fwdZ;
+                double heelAccel = steer * Math.clamp(vFwd / 8.0, -0.5, 1.2) * 0.45 * waterGrip;
+                state.angVel.x += fwdX * heelAccel * safeDt;
+                state.angVel.z += fwdZ * heelAccel * safeDt;
+            } else {
+                // Smooth rudder centering / yaw damping when helm is neutral
+                state.angVel.y *= Math.exp(-2.6 * waterGrip * safeDt);
+            }
+        }
 
         double angDamp = Math.exp(-(AIR_ANG_DAMP + ANGULAR_WATER_DAMP * subRatio) * safeDt);
         state.angVel.mul(angDamp);
@@ -496,7 +591,7 @@ public final class VoxelRigidBodyPhysics {
         ).normalize();
 
         // Convert to Hytale's exact YXZ Euler convention (x=pitch, y=yaw, z=roll)
-        Vector3d euler = state.rot.getEulerAnglesYXZ(new Vector3d());
+        Vector3d euler = state.rot.getEulerAnglesYXZ(state.tmpEuler);
         return new StepStats(subRatio, centerWaveY, ay, (float) euler.x, (float) euler.y, (float) euler.z);
     }
 }

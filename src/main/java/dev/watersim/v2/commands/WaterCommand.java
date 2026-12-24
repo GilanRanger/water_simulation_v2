@@ -15,9 +15,6 @@ import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
 import dev.watersim.v2.physics.BoatWaveBuoyancySystem;
 import dev.watersim.v2.physics.FloatingRigidBodySystem;
-import dev.watersim.v2.state.PlayerWaterModeRegistry;
-import dev.watersim.v2.state.VisualMode;
-import dev.watersim.v2.visual.WaveCrestSpraySystem;
 import dev.watersim.v2.wave.SeaState;
 import dev.watersim.v2.wave.WaveField;
 import dev.watersim.v2.wave.WaveSample;
@@ -34,16 +31,12 @@ public final class WaterCommand extends AbstractCommandCollection {
 
     public WaterCommand(
         @Nonnull WaveField waveField,
-        @Nonnull PlayerWaterModeRegistry modeRegistry,
-        @Nonnull WaveCrestSpraySystem spraySystem,
         @Nullable BoatWaveBuoyancySystem boatSystem,
         @Nullable FloatingRigidBodySystem rigidBodySystem
     ) {
-        super("water", "Control Gerstner water simulation");
-        addSubCommand(new StatusSubCommand(waveField, modeRegistry, spraySystem));
+        super("water", "Control ocean wave simulation & floating ships");
+        addSubCommand(new StatusSubCommand(waveField));
         addSubCommand(new PresetSubCommand(waveField));
-        addSubCommand(new ModeSubCommand(modeRegistry));
-        addSubCommand(new FxSubCommand(spraySystem));
         if (boatSystem != null) {
             addSubCommand(new SailSubCommand(boatSystem));
         }
@@ -51,20 +44,17 @@ public final class WaterCommand extends AbstractCommandCollection {
             addSubCommand(new PrismSubCommand(rigidBodySystem));
             addSubCommand(new BowlSubCommand(rigidBodySystem));
             addSubCommand(new SloopSubCommand(rigidBodySystem));
+            addSubCommand(new HelmSubCommand(rigidBodySystem));
             addSubCommand(new ClearPrismsSubCommand(rigidBodySystem));
         }
     }
 
     private static final class StatusSubCommand extends AbstractPlayerCommand {
         private final WaveField waveField;
-        private final PlayerWaterModeRegistry modeRegistry;
-        private final WaveCrestSpraySystem spraySystem;
 
-        StatusSubCommand(WaveField waveField, PlayerWaterModeRegistry modeRegistry, WaveCrestSpraySystem spraySystem) {
-            super("status", "Show current sea state, local wave telemetry, and your visual mode");
+        StatusSubCommand(WaveField waveField) {
+            super("status", "Show current sea state and local wave telemetry");
             this.waveField = waveField;
-            this.modeRegistry = modeRegistry;
-            this.spraySystem = spraySystem;
         }
 
         @Override
@@ -76,7 +66,6 @@ public final class WaterCommand extends AbstractCommandCollection {
             @Nonnull World world
         ) {
             SeaState state = waveField.getSeaState();
-            VisualMode mode = modeRegistry.getMode(playerRef.getUuid());
             double simTime = waveField.getSimulationTimeSeconds();
 
             TransformComponent transform = store.getComponent(ref, TransformComponent.getComponentType());
@@ -95,9 +84,8 @@ public final class WaterCommand extends AbstractCommandCollection {
 
             context.sendMessage(Message.raw(String.format(
                 Locale.ROOT,
-                "[WaterSimV2] SeaState=%s (maxAmp=%.2fm) | Time=%.2fs | YourMode=%s | SprayFX=%s%s",
-                state.name(), waveField.getMaxAmplitude(), simTime, mode.id,
-                spraySystem.isFxEnabled() ? "ON" : "OFF", sampleText
+                "[WaterSimV2] SeaState=%s (maxAmp=%.2fm) | Time=%.2fs%s",
+                state.name(), waveField.getMaxAmplitude(), simTime, sampleText
             )));
         }
     }
@@ -105,7 +93,7 @@ public final class WaterCommand extends AbstractCommandCollection {
     private static final class PresetSubCommand extends CommandBase {
         private final WaveField waveField;
         private final RequiredArg<String> presetArg = withRequiredArg(
-            "preset", "Sea state: off, calm, moderate, choppy, storm", ArgTypes.STRING
+            "preset", "Sea state (0-8): off, glass, calm, gentle, breeze, swell, moderate, choppy, storm", ArgTypes.STRING
         );
 
         PresetSubCommand(WaveField waveField) {
@@ -119,7 +107,7 @@ public final class WaterCommand extends AbstractCommandCollection {
             SeaState parsed = SeaState.parse(raw);
             if (parsed == null) {
                 context.sendMessage(Message.raw(
-                    "[WaterSimV2] Unknown preset '" + raw + "'. Valid: off, calm, moderate, choppy, storm"
+                    "[WaterSimV2] Unknown preset '" + raw + "'. Valid (0-8): off, glass, calm, gentle, breeze, swell, moderate, choppy, storm"
                 ));
                 return;
             }
@@ -129,64 +117,6 @@ public final class WaterCommand extends AbstractCommandCollection {
                 "[WaterSimV2] Sea state set to %s %s (maxAmp=%.2fm)",
                 parsed.name(), parsed.description, waveField.getMaxAmplitude()
             )));
-        }
-    }
-
-    private static final class ModeSubCommand extends AbstractPlayerCommand {
-        private final PlayerWaterModeRegistry modeRegistry;
-        private final RequiredArg<String> modeArg = withRequiredArg(
-            "mode", "Visual mode: vanilla (Mode C) or shader (Mode D)", ArgTypes.STRING
-        );
-
-        ModeSubCommand(PlayerWaterModeRegistry modeRegistry) {
-            super("mode", "Switch your client visual mode between Mode C (vanilla) and Mode D (shader)");
-            this.modeRegistry = modeRegistry;
-        }
-
-        @Override
-        protected void execute(
-            @Nonnull CommandContext context,
-            @Nonnull Store<EntityStore> store,
-            @Nonnull Ref<EntityStore> ref,
-            @Nonnull PlayerRef playerRef,
-            @Nonnull World world
-        ) {
-            String raw = modeArg.get(context);
-            VisualMode parsed = VisualMode.parse(raw);
-            if (parsed == null) {
-                context.sendMessage(Message.raw(
-                    "[WaterSimV2] Unknown mode '" + raw + "'. Valid: vanilla, shader"
-                ));
-                return;
-            }
-            modeRegistry.setMode(playerRef.getUuid(), parsed);
-            context.sendMessage(Message.raw("[WaterSimV2] Visual mode set to: " + parsed.description));
-        }
-    }
-
-    private static final class FxSubCommand extends CommandBase {
-        private final WaveCrestSpraySystem spraySystem;
-        private final RequiredArg<String> toggleArg = withRequiredArg(
-            "state", "on or off", ArgTypes.STRING
-        );
-
-        FxSubCommand(WaveCrestSpraySystem spraySystem) {
-            super("fx", "Toggle wave crest spray and Mode C foam ripple particles");
-            this.spraySystem = spraySystem;
-        }
-
-        @Override
-        protected void executeSync(@Nonnull CommandContext context) {
-            String raw = toggleArg.get(context).trim().toLowerCase(Locale.ROOT);
-            if (raw.equals("on") || raw.equals("true") || raw.equals("1")) {
-                spraySystem.setFxEnabled(true);
-                context.sendMessage(Message.raw("[WaterSimV2] Wave crest spray & foam FX: ON"));
-            } else if (raw.equals("off") || raw.equals("false") || raw.equals("0")) {
-                spraySystem.setFxEnabled(false);
-                context.sendMessage(Message.raw("[WaterSimV2] Wave crest spray & foam FX: OFF"));
-            } else {
-                context.sendMessage(Message.raw("[WaterSimV2] Usage: /water fx <on|off>"));
-            }
         }
     }
 
@@ -338,12 +268,32 @@ public final class WaterCommand extends AbstractCommandCollection {
             if (spawned > 0) {
                 context.sendMessage(Message.raw(String.format(
                     Locale.ROOT,
-                    "[WaterSimV2] Spawned Pirate Sloop (%d blocks) at (%.1f, %.1f, %.1f). Ahoy — jump aboard!",
+                    "[WaterSimV2] Spawned Pirate Sloop (%d blocks) at (%.1f, %.1f, %.1f). Press F on the helm block (or /water helm) to sail!",
                     spawned, sx, sy, sz
                 )));
             } else {
                 context.sendMessage(Message.raw("[WaterSimV2] Failed to spawn Pirate Sloop."));
             }
+        }
+    }
+
+    private static final class HelmSubCommand extends AbstractPlayerCommand {
+        private final FloatingRigidBodySystem rigidBodySystem;
+
+        HelmSubCommand(FloatingRigidBodySystem rigidBodySystem) {
+            super("helm", "Take or release the wheel of the nearest Pirate Sloop (WASD + Shift to sail)");
+            this.rigidBodySystem = rigidBodySystem;
+        }
+
+        @Override
+        protected void execute(
+            @Nonnull CommandContext context,
+            @Nonnull Store<EntityStore> store,
+            @Nonnull Ref<EntityStore> ref,
+            @Nonnull PlayerRef playerRef,
+            @Nonnull World world
+        ) {
+            context.sendMessage(Message.raw(rigidBodySystem.toggleHelm(store, ref)));
         }
     }
 

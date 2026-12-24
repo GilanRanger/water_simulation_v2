@@ -50,14 +50,15 @@ public final class VoxelRigidBodyTestHarness {
         allPass &= testBowlCalm(woodBowl);
         allPass &= testBowlStorm(woodBowl);
 
-        // 9, 10, 11. Pirate Sloop v2 tests (100% 6-neighbor face-connected, calm self-righting, 60s storm uprightness!)
+        // 9, 10, 11, 12. Pirate Sloop v2 tests (connectivity, calm self-righting, 60s storm, WASD driving controls!)
         VoxelRigidBodyPhysics.BodyShape pirateSloop = VoxelRigidBodyPhysics.BodyShape.createSloop();
         allPass &= testSloopConnectivity(pirateSloop);
         allPass &= testSloopCalm(pirateSloop);
         allPass &= testSloopStorm(pirateSloop);
+        allPass &= testSloopDrivingControls(pirateSloop);
 
         System.out.println("====================================================================================");
-        System.out.println(allPass ? "OVERALL RESULT: ALL 11 VOXEL RIGID-BODY TESTS PASSED!" : "OVERALL RESULT: SOME TESTS FAILED!");
+        System.out.println(allPass ? "OVERALL RESULT: ALL 12 VOXEL RIGID-BODY TESTS PASSED!" : "OVERALL RESULT: SOME TESTS FAILED!");
         if (!allPass) System.exit(1);
     }
 
@@ -283,17 +284,79 @@ public final class VoxelRigidBodyTestHarness {
         double initWave = storm.sampleHeightOnly(0.0, 0.0, 0.0, 1.0);
         VoxelRigidBodyPhysics.BodyState st = new VoxelRigidBodyPhysics.BodyState(0.0, BASE_Y + initWave + 0.5, 0.0);
         double maxTiltDeg = 0.0, minUpY = 1.0;
+        long t0 = System.nanoTime();
         for (int i = 0; i < 30 * 60; i++) {
             VoxelRigidBodyPhysics.step(sloop, st, BASE_Y, i * DT, 1.0, storm, DT);
             Vector3d up = st.rot.transform(new Vector3d(0.0, 1.0, 0.0));
             minUpY = Math.min(minUpY, up.y);
             maxTiltDeg = Math.max(maxTiltDeg, Math.toDegrees(Math.acos(Math.clamp(up.y, -1.0, 1.0))));
         }
+        double usPerTick = (System.nanoTime() - t0) / (1000.0 * 1800.0);
         double drift = Math.hypot(st.pos.x, st.pos.z);
         boolean pass = minUpY > 0.55 && drift > 8.0 && !Double.isNaN(st.pos.y);
         System.out.printf(Locale.ROOT,
-            "[%s] 10. Pirate Sloop Storm Uprightness (60s): drift=%.1fm maxTilt=%.1fdeg minUpY=%.3f%n",
-            pass ? "PASS" : "FAIL", drift, maxTiltDeg, minUpY);
+            "[%s] 10. Pirate Sloop Storm Uprightness (60s): drift=%.1fm maxTilt=%.1fdeg minUpY=%.3f (%.1f us/tick)%n",
+            pass ? "PASS" : "FAIL", drift, maxTiltDeg, minUpY, usPerTick);
+        return pass;
+    }
+
+    private static boolean testSloopDrivingControls(VoxelRigidBodyPhysics.BodyShape sloop) {
+        WaveField flat = new WaveField(SeaState.OFF);
+        VoxelRigidBodyPhysics.BodyState st = new VoxelRigidBodyPhysics.BodyState(0.0, BASE_Y + 0.5, 0.0);
+        // Settle 3s
+        VoxelRigidBodyPhysics.DriveControl idle = new VoxelRigidBodyPhysics.DriveControl(0.0, 0.0, false, true);
+        for (int i = 0; i < 30 * 3; i++) {
+            VoxelRigidBodyPhysics.step(sloop, st, BASE_Y, i * DT, 1.0, flat, DT, idle);
+        }
+        double z0 = st.pos.z;
+
+        // 1. Sail forward (W) for 5s -> should accelerate smoothly along +Z (bow)
+        VoxelRigidBodyPhysics.DriveControl fwd = new VoxelRigidBodyPhysics.DriveControl(1.0, 0.0, false, true);
+        for (int i = 0; i < 30 * 5; i++) {
+            VoxelRigidBodyPhysics.step(sloop, st, BASE_Y, (90 + i) * DT, 1.0, flat, DT, fwd);
+        }
+        double fwdSpd = st.vel.z;
+        double fwdDist = st.pos.z - z0;
+
+        // 2. Steer RIGHT (D, steer=+1.0) while sailing for 2s -> bow (+Z) must turn toward -X (starboard/right)!
+        VoxelRigidBodyPhysics.DriveControl turnR = new VoxelRigidBodyPhysics.DriveControl(1.0, 1.0, false, true);
+        double minUpY = 1.0;
+        for (int i = 0; i < 30 * 2; i++) {
+            VoxelRigidBodyPhysics.step(sloop, st, BASE_Y, (240 + i) * DT, 1.0, flat, DT, turnR);
+            Vector3d up = st.rot.transform(new Vector3d(0.0, 1.0, 0.0));
+            minUpY = Math.min(minUpY, up.y);
+        }
+        Vector3d bowAfterR = st.rot.transform(new Vector3d(0.0, 0.0, 1.0));
+
+        // 3. Steer LEFT (A, steer=-1.0) from fresh heading for 2s -> bow (+Z) must turn toward +X (port/left)!
+        VoxelRigidBodyPhysics.BodyState stL = new VoxelRigidBodyPhysics.BodyState(0.0, BASE_Y + 0.5, 0.0);
+        for (int i = 0; i < 30 * 3; i++) {
+            VoxelRigidBodyPhysics.step(sloop, stL, BASE_Y, i * DT, 1.0, flat, DT, idle);
+        }
+        VoxelRigidBodyPhysics.DriveControl turnL = new VoxelRigidBodyPhysics.DriveControl(1.0, -1.0, false, true);
+        for (int i = 0; i < 30 * 2; i++) {
+            VoxelRigidBodyPhysics.step(sloop, stL, BASE_Y, (90 + i) * DT, 1.0, flat, DT, turnL);
+        }
+        Vector3d bowAfterL = stL.rot.transform(new Vector3d(0.0, 0.0, 1.0));
+
+        // 4. Reverse (S, throttle=-1.0) from rest for 3s -> must move along -Z!
+        VoxelRigidBodyPhysics.BodyState stRev = new VoxelRigidBodyPhysics.BodyState(0.0, BASE_Y + 0.5, 0.0);
+        for (int i = 0; i < 30 * 3; i++) {
+            VoxelRigidBodyPhysics.step(sloop, stRev, BASE_Y, i * DT, 1.0, flat, DT, idle);
+        }
+        VoxelRigidBodyPhysics.DriveControl rev = new VoxelRigidBodyPhysics.DriveControl(-1.0, 0.0, false, true);
+        for (int i = 0; i < 30 * 3; i++) {
+            VoxelRigidBodyPhysics.step(sloop, stRev, BASE_Y, (90 + i) * DT, 1.0, flat, DT, rev);
+        }
+
+        boolean pass = fwdSpd > 5.0 && fwdSpd < 13.0 && fwdDist > 15.0
+            && bowAfterR.x < -0.55 // Turned cleanly RIGHT (-X starboard)
+            && bowAfterL.x >  0.55 // Turned cleanly LEFT (+X port)
+            && stRev.vel.z < -2.0  // Reversed cleanly (-Z)
+            && minUpY > 0.80;
+        System.out.printf(Locale.ROOT,
+            "[%s] 11. Pirate Sloop WASD Driving Controls: fwdSpd=%.2fm/s (dist=%.1fm) turnR.x=%.2f turnL.x=%.2f revVz=%.2fm/s minUpY=%.3f%n",
+            pass ? "PASS" : "FAIL", fwdSpd, fwdDist, bowAfterR.x, bowAfterL.x, stRev.vel.z, minUpY);
         return pass;
     }
 }

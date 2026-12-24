@@ -9,8 +9,29 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$JdkBin = "C:\Program Files\Java\jdk-27.0.1.0.3\bin"
-$JavaExe = Join-Path $JdkBin "java.exe"
+function Resolve-Java25Exe {
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if ($env:JAVA_HOME) { $candidates.Add((Join-Path $env:JAVA_HOME "bin\java.exe")) }
+    $cmd = Get-Command java.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $candidates.Add($cmd.Source) }
+    if (Test-Path "C:\Program Files\Java") {
+        Get-ChildItem "C:\Program Files\Java" -Directory -Filter "jdk-*" -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { $candidates.Add((Join-Path $_.FullName "bin\java.exe")) }
+    }
+    foreach ($exe in $candidates) {
+        try {
+            if (-not (Test-Path $exe)) { continue }
+            $releaseFile = Join-Path (Split-Path -Parent (Split-Path -Parent $exe)) "release"
+            if (Test-Path $releaseFile) {
+                $rel = Get-Content -Raw $releaseFile -ErrorAction SilentlyContinue
+                if ($rel -match 'JAVA_VERSION="(\d+)' -and [int]$Matches[1] -ge 25) { return $exe }
+            }
+        } catch {}
+    }
+    throw "Could not find a Java 25+ java.exe. Install JDK 25+ or set JAVA_HOME."
+}
+$JavaExe = Resolve-Java25Exe
 $BuiltJar = Join-Path $RootDir "target\WaterSimulationV2.jar"
 
 # 1. Build WaterSimulationV2.jar
@@ -82,13 +103,14 @@ if ($DeployOnly) {
 # 5. Launch HytaleServer with matching Assets and WaterSimulationV2 loaded
 Write-Host ""
 Write-Host "============================================================"
-Write-Host "  Starting Hytale Server with WaterSimulationV2 (Mode C+D)"
+Write-Host "  Starting Hytale Server with WaterSimulationV2"
 Write-Host "  Connect via Hytale Client -> Direct Connect: 127.0.0.1"
 Write-Host "  In-game commands:"
 Write-Host "    /water status"
-Write-Host "    /water preset <off|calm|moderate|choppy|storm>"
-Write-Host "    /water mode <vanilla|shader>"
-Write-Host "    /water fx <on|off>"
+Write-Host "    /water preset <off|glass|calm|gentle|breeze|swell|moderate|choppy|storm|0-8>"
+Write-Host "    /water sloop   (press F on helm or /water helm to sail!)"
+Write-Host "    /water bowl | /water prism | /water clearprisms"
+Write-Host "    /water sail <stop|slow|half|full|reverse>"
 Write-Host "============================================================"
 Write-Host ""
 

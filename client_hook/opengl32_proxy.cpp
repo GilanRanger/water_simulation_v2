@@ -381,7 +381,22 @@ static std::unordered_map<GLuint, std::vector<GLuint>> g_programShaders;
 static std::unordered_set<GLuint> g_tessPrograms;
 static thread_local GLuint g_currentProgram = 0;
 
+static bool g_ws2DebugEnabled = false;
+static bool g_ws2DebugChecked = false;
+
+static bool isWs2DebugEnabled() {
+    if (!g_ws2DebugChecked) {
+        g_ws2DebugChecked = true;
+        char val[16] = {};
+        if (GetEnvironmentVariableA("WS2_DEBUG", val, sizeof(val)) > 0) {
+            g_ws2DebugEnabled = (val[0] == '1' || val[0] == 't' || val[0] == 'T' || val[0] == 'y' || val[0] == 'Y');
+        }
+    }
+    return g_ws2DebugEnabled;
+}
+
 static void ws2Log(const std::string& msg) {
+    if (!isWs2DebugEnabled()) return;
     std::lock_guard<std::mutex> lock(g_mutex);
     std::ofstream ofs(g_baseDir + "\\ws2_hook.log", std::ios::app);
     if (ofs) {
@@ -1470,15 +1485,27 @@ void main() {
                 float bx = g_bodyPosYaw[bi * 4 + 0];
                 float by = g_bodyPosYaw[bi * 4 + 1];
                 float bz = g_bodyPosYaw[bi * 4 + 2];
+                float byaw = g_bodyPosYaw[bi * 4 + 3];
                 float hx = g_bodyRotHalfX[bi * 4 + 2];
                 float impact = g_bodyRotHalfX[bi * 4 + 3];
                 float hy = g_bodyHalfYZVel[bi * 4 + 0];
                 float hz = g_bodyHalfYZVel[bi * 4 + 1];
-                float rad = (hx > hz) ? hx : hz;
+                float cutoutMode = g_bodyHalfYZVel[bi * 4 + 3];
+
+                // Oriented hull horizontal axes so splashes hug elongated & tapered hulls (e.g. Pirate Sloop)
+                float sy = std::sin(byaw), cy = std::cos(byaw);
+                float rightX = cy, rightZ = -sy;
+                float fwdX = -sy, fwdZ = -cy;
+                float effHx = (cutoutMode > 1.5f) ? (hx * 0.78f) : hx;
+                float effHz = (cutoutMode > 1.5f) ? (hz * 0.88f) : hz;
+                float wRight = wDirX * rightX + wDirZ * rightZ;
+                float wFwd   = wDirX * fwdX   + wDirZ * fwdZ;
+                float windRad  = std::hypot(wRight * effHx, wFwd * effHz);
+                float spanRad  = std::hypot(wFwd * effHx, wRight * effHz);
 
                 // Sample local wave height at the body's windward (wave-facing) side
-                float windX = bx - wDirX * rad;
-                float windZ = bz - wDirZ * rad;
+                float windX = bx - wDirX * windRad;
+                float windZ = bz - wDirZ * windRad;
                 float s0[8], s1[8], s2[8];
                 sampleCascadeCPU(0, windX, windZ, s0);
                 sampleCascadeCPU(1, windX, windZ, s1);
@@ -1504,12 +1531,12 @@ void main() {
                 float slapRate = (0.35f + waveSlope * 2.2f + impact * 1.2f) * (0.25f + 0.75f * shoreNorm) * 0.40f;
                 if (rand01() < dt * 26.0f * slapRate) {
                     float rx = -wDirZ, rz = wDirX;
-                    float along = (rand01() - 0.5f) * rad * 2.0f;
+                    float along = (rand01() - 0.5f) * spanRad * 1.85f;
                     float px = windX + rx * along;
                     float pz = windZ + rz * along;
                     float py = waveY + 0.08f;
                     float spraySpd = 1.2f * (0.65f + 0.70f * rand01() + waveSlope * 0.65f);
-                    float sideFan = (along / ((rad > 0.5f) ? rad : 0.5f)) * 0.4f * (0.6f + 0.8f * rand01());
+                    float sideFan = (along / ((spanRad > 0.5f) ? spanRad : 0.5f)) * 0.4f * (0.6f + 0.8f * rand01());
                     spawnFlick(px, py, pz,
                         wDirX * spraySpd + rx * sideFan,
                         0.7f * (0.65f + 0.70f * rand01()),
@@ -1521,13 +1548,13 @@ void main() {
                 if (rand01() < dt * 3.5f * slapRate) {
                     float rx = -wDirZ, rz = wDirX;
                     spawnCurtain(windX, waveY - 0.05f, windZ, rx, rz, wDirX, wDirZ,
-                        rad * 1.9f,
+                        spanRad * 1.65f,
                         0.70f * 0.50f * (0.80f + 0.45f * rand01()),
                         3.60f * 0.50f * (0.55f + 0.35f * rand01()),
                         0.48f + 0.26f * rand01());
                 }
 
-                // 2. Bucking / slamming radial impact splashes (Water Studio tuned!)
+                // 2. Bucking / slamming radial impact splashes (Water Studio tuned, oriented to hull perimeter!)
                 if (impact > 0.16f) {
                     float impNorm = (impact - 0.16f) / 0.84f;
                     if (impNorm > 1.0f) impNorm = 1.0f;
@@ -1537,23 +1564,34 @@ void main() {
                     for (int k = 0; k < burstCount; k++) {
                         float ang = rand01() * 6.2831853f;
                         float ca = std::cos(ang), sa = std::sin(ang);
-                        float px = bx + ca * (rad * (0.85f + 0.25f * rand01()));
-                        float pz = bz + sa * (rad * (0.85f + 0.25f * rand01()));
+                        float scale = 0.88f + 0.20f * rand01();
+                        float offX = (rightX * ca * effHx + fwdX * sa * effHz) * scale;
+                        float offZ = (rightZ * ca * effHx + fwdZ * sa * effHz) * scale;
+                        float outLen = std::hypot(offX, offZ);
+                        float outX = (outLen > 0.01f) ? (offX / outLen) : ca;
+                        float outZ = (outLen > 0.01f) ? (offZ / outLen) : sa;
+                        float px = bx + offX;
+                        float pz = bz + offZ;
                         float outSpd = 1.2f * (0.60f + 0.80f * rand01()) * (0.60f + 0.80f * impNorm);
                         float upSpd  = 1.0f * (0.60f + 0.80f * rand01()) * (0.60f + 0.80f * impNorm);
                         spawnFlick(px, waveY + 0.12f, pz,
-                            ca * outSpd + wDirX * 0.45f, upSpd, sa * outSpd + wDirZ * 0.45f,
+                            outX * outSpd + wDirX * 0.45f, upSpd, outZ * outSpd + wDirZ * 0.45f,
                             0.60f * 0.75f * (0.75f + 0.55f * rand01()),
                             0.12f * 0.75f * (0.80f + 0.50f * rand01()),
                             0.42f + 0.32f * rand01());
                     }
                     if (rand01() < dt * 5.5f * impNorm * 0.45f) {
                         float ang = rand01() * 6.2831853f;
-                        float outX = std::cos(ang), outZ = std::sin(ang);
+                        float ca = std::cos(ang), sa = std::sin(ang);
+                        float offX = (rightX * ca * effHx + fwdX * sa * effHz) * 0.92f;
+                        float offZ = (rightZ * ca * effHx + fwdZ * sa * effHz) * 0.92f;
+                        float outLen = std::hypot(offX, offZ);
+                        float outX = (outLen > 0.01f) ? (offX / outLen) : ca;
+                        float outZ = (outLen > 0.01f) ? (offZ / outLen) : sa;
                         float rx = -outZ, rz = outX;
-                        spawnCurtain(bx + outX * rad * 0.9f, waveY, bz + outZ * rad * 0.9f,
+                        spawnCurtain(bx + offX, waveY, bz + offZ,
                             rx, rz, outX, outZ,
-                            rad * 1.5f,
+                            ((effHx < effHz) ? effHx : effHz) * 1.45f,
                             0.70f * 0.60f * (0.90f + 0.60f * impNorm),
                             3.60f * 0.60f * (0.45f + 0.45f * impNorm),
                             0.45f + 0.28f * rand01());
@@ -1767,6 +1805,23 @@ static void pollAndUploadShoreSdfTexture() {
     g_realGlActiveTexture(static_cast<GLenum>(prevActive));
 }
 
+static FILETIME g_lastBoatsFileTime = {};
+static FILETIME g_lastBodiesFileTime = {};
+static FILETIME g_lastLiveStateFileTime = {};
+
+static bool ws2FileModifiedSince(const std::string& path, FILETIME& lastFt) {
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &fad)) {
+        return false;
+    }
+    if (fad.ftLastWriteTime.dwLowDateTime == lastFt.dwLowDateTime &&
+        fad.ftLastWriteTime.dwHighDateTime == lastFt.dwHighDateTime) {
+        return false;
+    }
+    lastFt = fad.ftLastWriteTime;
+    return true;
+}
+
 static void advanceWs2FrameState() {
     DWORD now = GetTickCount();
     g_latchedWs2Time = computeSmoothWs2Time();
@@ -1775,7 +1830,7 @@ static void advanceWs2FrameState() {
     // so sailing away from spawn always updates coastal shoaling & beach surf!
     pollAndUploadShoreSdfTexture();
 
-    // Poll live boat hull poses (~60Hz) for cockpit water cutout
+    // Poll live boat hull poses (~60Hz, zero file I/O when unchanged via FILETIME check!)
     if (g_boatsPath.empty()) {
         char appData[MAX_PATH] = {};
         if (GetEnvironmentVariableA("APPDATA", appData, MAX_PATH) > 0) {
@@ -1784,26 +1839,28 @@ static void advanceWs2FrameState() {
     }
     if (!g_boatsPath.empty() && now - g_lastBoatsPollTick >= 16) {
         g_lastBoatsPollTick = now;
-        std::ifstream bfs(g_boatsPath);
-        if (bfs) {
-            int cnt = 0;
-            float bx = 0, by = 0, bz = 0, byaw = 0, bpitch = 0, broll = 0;
-            while (cnt < WS2_MAX_BOATS && (bfs >> bx >> by >> bz >> byaw >> bpitch >> broll)) {
-                g_boatPosYaw[cnt * 4 + 0] = bx;
-                g_boatPosYaw[cnt * 4 + 1] = by;
-                g_boatPosYaw[cnt * 4 + 2] = bz;
-                g_boatPosYaw[cnt * 4 + 3] = byaw;
-                g_boatPitchRoll[cnt * 4 + 0] = bpitch;
-                g_boatPitchRoll[cnt * 4 + 1] = broll;
-                g_boatPitchRoll[cnt * 4 + 2] = 0.0f;
-                g_boatPitchRoll[cnt * 4 + 3] = 0.0f;
-                cnt++;
+        if (ws2FileModifiedSince(g_boatsPath, g_lastBoatsFileTime)) {
+            std::ifstream bfs(g_boatsPath);
+            if (bfs) {
+                int cnt = 0;
+                float bx = 0, by = 0, bz = 0, byaw = 0, bpitch = 0, broll = 0;
+                while (cnt < WS2_MAX_BOATS && (bfs >> bx >> by >> bz >> byaw >> bpitch >> broll)) {
+                    g_boatPosYaw[cnt * 4 + 0] = bx;
+                    g_boatPosYaw[cnt * 4 + 1] = by;
+                    g_boatPosYaw[cnt * 4 + 2] = bz;
+                    g_boatPosYaw[cnt * 4 + 3] = byaw;
+                    g_boatPitchRoll[cnt * 4 + 0] = bpitch;
+                    g_boatPitchRoll[cnt * 4 + 1] = broll;
+                    g_boatPitchRoll[cnt * 4 + 2] = 0.0f;
+                    g_boatPitchRoll[cnt * 4 + 3] = 0.0f;
+                    cnt++;
+                }
+                g_boatCount = cnt;
             }
-            g_boatCount = cnt;
         }
     }
 
-    // Poll live floating physics objects (~60Hz) for dynamic contact foam & wave-slap/impact splashes
+    // Poll live floating physics objects (~60Hz, zero file I/O when unchanged via FILETIME check!)
     if (g_bodiesPath.empty()) {
         char appData[MAX_PATH] = {};
         if (GetEnvironmentVariableA("APPDATA", appData, MAX_PATH) > 0) {
@@ -1812,50 +1869,54 @@ static void advanceWs2FrameState() {
     }
     if (!g_bodiesPath.empty() && now - g_lastBodiesPollTick >= 16) {
         g_lastBodiesPollTick = now;
-        std::ifstream pfs(g_bodiesPath);
-        if (pfs) {
-            int cnt = 0;
-            float px, py, pz, pyaw, ppitch, proll, hx, hy, hz, vx, vy, vz, imp, hollow = 0.0f;
-            while (cnt < WS2_MAX_BODIES && (pfs >> px >> py >> pz >> pyaw >> ppitch >> proll >> hx >> hy >> hz >> vx >> vy >> vz >> imp >> hollow)) {
-                g_bodyPosYaw[cnt * 4 + 0]    = px;
-                g_bodyPosYaw[cnt * 4 + 1]    = py;
-                g_bodyPosYaw[cnt * 4 + 2]    = pz;
-                g_bodyPosYaw[cnt * 4 + 3]    = pyaw;
-                g_bodyRotHalfX[cnt * 4 + 0]  = ppitch;
-                g_bodyRotHalfX[cnt * 4 + 1]  = proll;
-                g_bodyRotHalfX[cnt * 4 + 2]  = hx;
-                g_bodyRotHalfX[cnt * 4 + 3]  = imp;
-                g_bodyHalfYZVel[cnt * 4 + 0] = hy;
-                g_bodyHalfYZVel[cnt * 4 + 1] = hz;
-                g_bodyHalfYZVel[cnt * 4 + 2] = std::hypot(vx, vz);
-                g_bodyHalfYZVel[cnt * 4 + 3] = hollow;
-                g_bodyVelXYZ[cnt * 3 + 0]    = vx;
-                g_bodyVelXYZ[cnt * 3 + 1]    = vy;
-                g_bodyVelXYZ[cnt * 3 + 2]    = vz;
-                cnt++;
+        if (ws2FileModifiedSince(g_bodiesPath, g_lastBodiesFileTime)) {
+            std::ifstream pfs(g_bodiesPath);
+            if (pfs) {
+                int cnt = 0;
+                float px, py, pz, pyaw, ppitch, proll, hx, hy, hz, vx, vy, vz, imp, hollow = 0.0f;
+                while (cnt < WS2_MAX_BODIES && (pfs >> px >> py >> pz >> pyaw >> ppitch >> proll >> hx >> hy >> hz >> vx >> vy >> vz >> imp >> hollow)) {
+                    g_bodyPosYaw[cnt * 4 + 0]    = px;
+                    g_bodyPosYaw[cnt * 4 + 1]    = py;
+                    g_bodyPosYaw[cnt * 4 + 2]    = pz;
+                    g_bodyPosYaw[cnt * 4 + 3]    = pyaw;
+                    g_bodyRotHalfX[cnt * 4 + 0]  = ppitch;
+                    g_bodyRotHalfX[cnt * 4 + 1]  = proll;
+                    g_bodyRotHalfX[cnt * 4 + 2]  = hx;
+                    g_bodyRotHalfX[cnt * 4 + 3]  = imp;
+                    g_bodyHalfYZVel[cnt * 4 + 0] = hy;
+                    g_bodyHalfYZVel[cnt * 4 + 1] = hz;
+                    g_bodyHalfYZVel[cnt * 4 + 2] = std::hypot(vx, vz);
+                    g_bodyHalfYZVel[cnt * 4 + 3] = hollow;
+                    g_bodyVelXYZ[cnt * 3 + 0]    = vx;
+                    g_bodyVelXYZ[cnt * 3 + 1]    = vy;
+                    g_bodyVelXYZ[cnt * 3 + 2]    = vz;
+                    cnt++;
+                }
+                g_bodyCount = cnt;
             }
-            g_bodyCount = cnt;
         }
     }
 
-    // Poll file at most once every 200ms
+    // Poll live sea-state file at most once every 200ms (zero file I/O when unchanged!)
     if (now - g_lastPollTick >= 200 && !g_liveStatePath.empty()) {
         g_lastPollTick = now;
-        std::ifstream ifs(g_liveStatePath);
-        if (ifs) {
-            float a = g_targetAmpScale, s = g_targetSteepScale, sp = g_targetSpeedScale;
-            if (ifs >> a >> s >> sp) {
-                g_targetAmpScale = a;
-                g_targetSteepScale = s;
-                g_targetSpeedScale = sp;
-                float seaY = -9999.0f;
-                double ep = 0.0;
-                if (ifs >> seaY >> ep) {
-                    if (seaY > -9000.0f) g_seaLevelY = seaY;
-                    if (ep > 1000000000.0) g_epochUnixSec = ep;
-                    float csn = g_camShoreNorm;
-                    if (ifs >> csn) {
-                        g_camShoreNorm = csn;
+        if (ws2FileModifiedSince(g_liveStatePath, g_lastLiveStateFileTime)) {
+            std::ifstream ifs(g_liveStatePath);
+            if (ifs) {
+                float a = g_targetAmpScale, s = g_targetSteepScale, sp = g_targetSpeedScale;
+                if (ifs >> a >> s >> sp) {
+                    g_targetAmpScale = a;
+                    g_targetSteepScale = s;
+                    g_targetSpeedScale = sp;
+                    float seaY = -9999.0f;
+                    double ep = 0.0;
+                    if (ifs >> seaY >> ep) {
+                        if (seaY > -9000.0f) g_seaLevelY = seaY;
+                        if (ep > 1000000000.0) g_epochUnixSec = ep;
+                        float csn = g_camShoreNorm;
+                        if (ifs >> csn) {
+                            g_camShoreNorm = csn;
+                        }
                     }
                 }
             }
@@ -2498,13 +2559,17 @@ static void APIENTRY ws2_glShaderSource(GLuint shader, GLsizei count, const GLch
         info.label = "MapChunkVS (TessWater)";
         info.isTessWaterVS = true;
         info.sceneDataBlock = sceneBlock;
-        writeTextFile(g_baseDir + "\\ws2_shaders\\last_patched_vs.glsl", patched);
+        if (isWs2DebugEnabled()) {
+            writeTextFile(g_baseDir + "\\ws2_shaders\\last_patched_vs.glsl", patched);
+        }
     } else if (patchWaterFragmentShader(patched)) {
         didPatch = true;
         info.origSource = fullSrc;
         info.label = "MapChunkFS (Water)";
         info.isWaterFS = true;
-        writeTextFile(g_baseDir + "\\ws2_shaders\\last_patched_fs.glsl", patched);
+        if (isWs2DebugEnabled()) {
+            writeTextFile(g_baseDir + "\\ws2_shaders\\last_patched_fs.glsl", patched);
+        }
     } else if (patchPostFxUnderwaterOverlay(patched)) {
         didPatch = true;
         info.origSource = fullSrc;

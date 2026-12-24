@@ -57,9 +57,7 @@ public final class BoatPilotInputSystem extends EntityTickingSystem<EntityStore>
         long timestampMs
     ) {}
 
-    private static final HytaleLogger LOGGER = HytaleLogger.forEnclosingClass();
     private final Map<Ref<EntityStore>, PilotControl> activePilotControls = new ConcurrentHashMap<>();
-    private long lastDebugLogMs = 0L;
 
     private final ComponentType<EntityStore, MountedComponent> mountedType;
     private final ComponentType<EntityStore, PlayerInput> playerInputType;
@@ -189,19 +187,6 @@ public final class BoatPilotInputSystem extends EntityTickingSystem<EntityStore>
         boolean forwardKey = !isIdle && (latestStates.walking || latestStates.running || latestStates.sprinting);
 
         long nowMs = System.currentTimeMillis();
-        if (nowMs - lastDebugLogMs >= 2000L) {
-            lastDebugLogMs = nowMs;
-            LOGGER.at(Level.INFO).log(
-                "[WaterSimV2-BoatPilot] rawWish=(%.2f,%.2f) hasWish=%s idle=%s hIdle=%s walk=%s run=%s sprint=%s turnL=%s turnR=%s",
-                wishX, wishZ, hasWish,
-                latestStates != null && latestStates.idle,
-                latestStates != null && latestStates.horizontalIdle,
-                latestStates != null && latestStates.walking,
-                latestStates != null && latestStates.running,
-                sprinting, turningLeft, turningRight
-            );
-        }
-
         activePilotControls.put(boatRef, new PilotControl(
             wishX, wishZ, hasWish, sprinting, turningLeft, turningRight, forwardKey, headYaw,
             latestStates != null && latestStates.idle,

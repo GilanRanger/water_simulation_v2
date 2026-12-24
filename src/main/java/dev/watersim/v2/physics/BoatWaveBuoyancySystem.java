@@ -65,8 +65,6 @@ public final class BoatWaveBuoyancySystem extends EntityTickingSystem<EntityStor
 
     private final Map<Ref<EntityStore>, BoatHullPhysics.HullState> hullStateMap = new ConcurrentHashMap<>();
     private final Map<Ref<EntityStore>, String> lastBoatAnimMap = new ConcurrentHashMap<>();
-    private final Map<Ref<EntityStore>, Long> lastTelemetryByBoat = new ConcurrentHashMap<>();
-    private boolean telemetryHeaderWritten = false;
 
     // Live boat poses synced to %APPDATA%\Hytale\ws2_boats.txt so Mode D water shader cuts out water inside hulls!
     private record BoatPose(double x, double y, double z, float yaw, float pitch, float roll, long tsMs) {}
@@ -363,19 +361,6 @@ public final class BoatWaveBuoyancySystem extends EntityTickingSystem<EntityStor
             lastBoatSyncMs = nowMs;
             syncBoatPosesFile(nowMs);
         }
-
-        // Write 4Hz per-boat telemetry snapshot to %APPDATA%\Hytale\ws2_boat_debug.log (prioritize piloted boats!)
-        long prevMs = lastTelemetryByBoat.getOrDefault(boatRef, 0L);
-        if (nowMs - prevMs >= (passengerCount > 0 ? 200L : 1000L)) {
-            lastTelemetryByBoat.put(boatRef, nowMs);
-            writeBoatTelemetry(
-                boatRef.getIndex(), simTime, passengerCount, pilot,
-                pos, surface.baseSurfaceY(), avgWaveOffset, targetPosY, shoreNorm,
-                rot.yaw(), rot.pitch(), rot.roll(),
-                fwdX, fwdZ, fwdSpeed, actualDx, actualDy, actualDz, xzFrac, yFrac,
-                targetAnim
-            );
-        }
     }
 
     private void syncBoatPosesFile(long nowMs) {
@@ -399,48 +384,6 @@ public final class BoatWaveBuoyancySystem extends EntityTickingSystem<EntityStor
                 StandardOpenOption.CREATE,
                 StandardOpenOption.TRUNCATE_EXISTING
             );
-        } catch (Throwable ignored) {}
-    }
-
-    private void writeBoatTelemetry(
-        int boatIdx, double simTime, int passengers, BoatPilotInputSystem.PilotControl p,
-        Vector3d pos, double baseY, double waveOff, double targetY, double shoreNorm,
-        float yaw, float pitch, float roll,
-        double fwdX, double fwdZ, double fwdSpeed, double dx, double dy, double dz, double xzFrac, double yFrac,
-        String anim
-    ) {
-        try {
-            String appData = System.getenv("APPDATA");
-            if (appData == null || appData.isBlank()) return;
-            Path dir = Path.of(appData, "Hytale");
-            if (!Files.exists(dir)) return;
-            Path logFile = dir.resolve("ws2_boat_debug.log");
-            if (!telemetryHeaderWritten) {
-                telemetryHeaderWritten = true;
-                Files.writeString(
-                    logFile,
-                    "=== WaterSimV2 Boat Telemetry ===\n",
-                    StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE,
-                    StandardOpenOption.TRUNCATE_EXISTING
-                );
-            }
-            String keysStr = (keyW ? "W" : "-") + (keyA ? "A" : "-") + (keyS ? "S" : "-") + (keyD ? "D" : "-") + (keyShift ? "Sh" : "--");
-            String pilotStr = (p == null)
-                ? "EMPTY"
-                : String.format(
-                    Locale.ROOT,
-                    "PILOT[%s keys=%s anim=%s hYaw=%.1f]",
-                    p.controllerTypeName(), keysStr, anim, Math.toDegrees(p.headYaw())
-                );
-            String line = String.format(
-                Locale.ROOT,
-                "boat#%d t=%.2f pax=%d pos=(%.2f,%.2f,%.2f) wave=+%.2f rot=(y=%.1f,p=%.1f,r=%.1f) fwd=(%.2f,%.2f) spd=%.2f d=(%.3f,%.3f,%.3f) col=(xz=%.2f,y=%.2f) %s%n",
-                boatIdx, simTime, passengers, pos.x, pos.y, pos.z, waveOff,
-                Math.toDegrees(yaw), Math.toDegrees(pitch), Math.toDegrees(roll),
-                fwdX, fwdZ, fwdSpeed, dx, dy, dz, xzFrac, yFrac, pilotStr
-            );
-            Files.writeString(logFile, line, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (Throwable ignored) {}
     }
 

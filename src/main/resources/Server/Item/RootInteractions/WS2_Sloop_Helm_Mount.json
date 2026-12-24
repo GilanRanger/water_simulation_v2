@@ -1,0 +1,13 @@
+{
+  "Interactions": [
+    {
+      "Type": "Mount",
+      "AttachmentOffset": {
+        "X": 0.0,
+        "Y": 0.08,
+        "Z": -1.05
+      },
+      "MovementControllerType": "Passenger"
+    }
+  ]
+}
